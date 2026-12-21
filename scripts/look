@@ -18,7 +18,10 @@ n=$((90 + $$ % 400)); export DISPLAY=:$n
 export HOME=$home XDG_CONFIG_HOME=$home/.config XDG_DATA_HOME=$home/.data XDG_CACHE_HOME=$home/.cache
 [ -n "${BARE:-}" ] || export PATH="$real/.n/bin:$PATH"
 export FFMPEG=${FFMPEG:-$(PATH="$real/.local/bin:$PATH_ALL" command -v ffmpeg)}
-unset WAYLAND_DISPLAY
+# Nothing may reach the real desktop: addresses are only written down.
+mkdir -p "$home/bin"; printf '#!/bin/sh\necho "$@" >>"%s.opened"\n' "$(realpath -m "$out")" >"$home/bin/xdg-open"
+chmod +x "$home/bin/xdg-open"; export PATH="$home/bin:$PATH" BROWSER=true
+unset WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS XDG_CURRENT_DESKTOP
 Xvfb "$DISPLAY" -screen 0 "${SIZE:-1440x900}x24" >/dev/null 2>&1 & x=$!
 sleep 0.7
 if [ "$open" = - ]; then "$prog" >"$out.log" 2>&1 & else "$prog" "$open" >"$out.log" 2>&1 & fi

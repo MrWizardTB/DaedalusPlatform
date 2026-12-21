@@ -214,7 +214,7 @@ pub fn menu_item(ui: &mut Ui, icon: &str, label: &str, keys: &str, on: bool) -> 
             .x
     };
     let need = 30.0 + w(label) + if keys.is_empty() { 14.0 } else { w(keys) + 44.0 };
-    let width = need.max(ui.available_width()).max(200.0);
+    let width = need.max(ui.available_width().min(330.0)).max(200.0);
     ui.add_enabled_ui(on, |ui| {
         let (rect, r) = ui.allocate_exact_size(vec2(width, 26.0), Sense::click());
         if (r.hovered() || r.has_focus()) && on {

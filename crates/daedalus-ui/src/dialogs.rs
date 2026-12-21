@@ -83,8 +83,16 @@ fn entered(ui: &Ui) -> bool {
 
 /// Gives a field the keyboard the first time it is shown.
 fn focus_once(ui: &Ui, id: Id, first: &mut bool) {
-    if std::mem::take(first) {
+    if !*first {
+        return;
+    }
+    // A new window cannot take the keyboard in its first frame, so it asks
+    // until it has it.
+    if ui.memory(|m| m.has_focus(id)) && ui.is_enabled() && !ui.is_sizing_pass() {
+        *first = false;
+    } else {
         ui.memory_mut(|m| m.request_focus(id));
+        ui.ctx().request_repaint();
     }
 }
 
@@ -1636,5 +1644,39 @@ impl Ide {
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_field_in_a_new_dialog_takes_what_is_typed() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx, Color32::BLUE);
+        let (mut first, mut value, mut below) = (true, String::new(), String::new());
+        let (id, editor) = (Id::unique("test field"), Id::unique("test editor"));
+        for frame in 0..9 {
+            let mut input = egui::RawInput::default();
+            if frame == 8 {
+                input.events.push(Event::Text("moor".into()));
+            }
+            let mut out = ctx.run_ui(input, |ui| {
+                // The editor has the keyboard before the dialog opens.
+                field(ui, editor, &mut below, "", 200.0);
+                if frame == 1 {
+                    ui.memory_mut(|m| m.request_focus(editor));
+                }
+                if frame >= 4 {
+                    modal(ui, "test", 300.0, "Test", |ui| {
+                        focus_once(ui, id, &mut first);
+                        field(ui, id, &mut value, "", 200.0);
+                    });
+                }
+            });
+            out.textures_delta.clear();
+        }
+        assert_eq!((value.as_str(), below.as_str(), first), ("moor", "", false));
     }
 }

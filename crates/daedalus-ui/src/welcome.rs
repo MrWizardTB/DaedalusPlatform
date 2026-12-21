@@ -15,17 +15,11 @@ pub fn show(ui: &mut Ui, ide: &mut Ide, screen: Rect) {
     let tile = Rect::from_min_size(side.min + vec2(22.0, 22.0), vec2(40.0, 40.0));
     icons::draw(ui.painter(), "tile", ide.tile, tile, None);
     let t = tile.right_center() + vec2(12.0, 0.0);
-    ui.painter().text(
-        t - vec2(0.0, 9.0),
-        Align2::LEFT_CENTER,
-        ide.name,
-        theme::semibold(15.0),
-        p.text,
-    );
+    crate::brand::wordmark(ui.painter(), t - vec2(0.0, 19.0), 20.0, p.text);
     ui.painter().text(
         t + vec2(0.0, 10.0),
         Align2::LEFT_CENTER,
-        ide.version,
+        format!("{} {}", ide.name.trim_start_matches("Daedalus "), ide.version),
         theme::ui(12.0),
         p.dim,
     );
