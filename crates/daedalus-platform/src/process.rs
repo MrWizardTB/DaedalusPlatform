@@ -42,12 +42,31 @@ pub fn command(env: &Env, launch: &Launch, dir: &Path) -> Command {
 
 /// Runs to the end, or stops it after `limit`. The error is what it printed.
 pub fn output(env: &Env, launch: &Launch, dir: &Path, limit: Duration) -> Result<String, String> {
-    let mut child = command(env, launch, dir)
+    output_of(env, launch, dir, None, limit)
+}
+
+/// The same, with a text it reads. Secrets go here, never into the arguments,
+/// which every user of the computer can see.
+pub fn output_of(
+    env: &Env,
+    launch: &Launch,
+    dir: &Path,
+    input: Option<String>,
+    limit: Duration,
+) -> Result<String, String> {
+    let mut c = command(env, launch, dir);
+    if input.is_some() {
+        c.stdin(Stdio::piped());
+    }
+    let mut child = c
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("{} did not start: {e}", launch.text()))?;
     let id = child.id();
+    if let (Some(text), Some(mut stdin)) = (input, child.stdin.take()) {
+        std::thread::spawn(move || stdin.write_all(text.as_bytes()));
+    }
     let done = Arc::new(Mutex::new(false));
     let timer = done.clone();
     std::thread::spawn(move || {
@@ -83,6 +102,66 @@ pub fn output(env: &Env, launch: &Launch, dir: &Path, limit: Duration) -> Result
         Ok(_) if err.trim().is_empty() => Err(out),
         Ok(_) => Err(err),
         Err(e) => Err(e),
+    }
+}
+
+/// A program that is spoken to, one line for each message.
+pub struct Talk {
+    stdin: std::process::ChildStdin,
+    id: u32,
+}
+
+pub enum TalkEvent {
+    Line(String),
+    /// Its last words.
+    Ended(String),
+}
+
+impl Talk {
+    pub fn start(
+        env: &Env,
+        launch: &Launch,
+        dir: &Path,
+        on: impl Fn(TalkEvent) + Send + 'static,
+    ) -> Result<Self, String> {
+        let mut child = command(env, launch, dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("{} did not start: {e}", launch.text()))?;
+        let id = child.id();
+        let (Some(stdin), Some(stdout), Some(mut stderr)) =
+            (child.stdin.take(), child.stdout.take(), child.stderr.take())
+        else {
+            return Err(format!("{} did not start", launch.text()));
+        };
+        let words = std::thread::spawn(move || {
+            let mut s = Vec::new();
+            stderr.read_to_end(&mut s).ok();
+            String::from_utf8_lossy(&s).trim().to_string()
+        });
+        std::thread::spawn(move || {
+            use std::io::BufRead;
+            for l in std::io::BufReader::new(stdout).lines().map_while(Result::ok) {
+                on(TalkEvent::Line(l));
+            }
+            child.wait().ok();
+            on(TalkEvent::Ended(words.join().unwrap_or_default()));
+        });
+        Ok(Self { stdin, id })
+    }
+
+    /// `false` if it is gone.
+    pub fn send(&mut self, line: &str) -> bool {
+        writeln!(self.stdin, "{line}").and_then(|()| self.stdin.flush()).is_ok()
+    }
+}
+
+impl Drop for Talk {
+    fn drop(&mut self) {
+        let id = self.id;
+        std::thread::spawn(move || kill_tree(id));
     }
 }
 
@@ -251,6 +330,27 @@ mod tests {
             }
         }
         assert_eq!(String::from_utf8_lossy(&out), "yes");
+    }
+
+    #[test]
+    fn a_program_can_be_spoken_to() {
+        let env = Env::new("test");
+        let cat = Launch::new("/bin/cat", &[]);
+        assert_eq!(
+            output_of(&env, &cat, Path::new("/"), Some("a\nb".into()), Duration::from_secs(9)).as_deref(),
+            Ok("a\nb")
+        );
+        let (tx, rx) = channel();
+        let mut t = Talk::start(&env, &cat, Path::new("/"), move |e| {
+            tx.send(e).ok();
+        })
+        .expect("starts");
+        assert!(t.send("hello"));
+        let first = rx.recv_timeout(Duration::from_secs(9)).expect("answers");
+        assert!(matches!(first, TalkEvent::Line(l) if l == "hello"));
+        drop(t);
+        let last = rx.recv_timeout(Duration::from_secs(9)).expect("ends");
+        assert!(matches!(last, TalkEvent::Ended(_)));
     }
 
     #[test]

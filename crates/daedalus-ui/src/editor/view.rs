@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use daedalus_platform::git::LineMark;
+use daedalus_platform::git::{self, LineMark};
 use daedalus_platform::lsp::Severity;
 use daedalus_platform::syntax::Token;
 use daedalus_platform::text::ops::{self, Motion};
@@ -291,6 +291,26 @@ fn text_area(ui: &mut Ui, ed: &mut Editor, ide: &mut Ide, body: Rect) {
         }
     }
     squiggles(&painter, ed, &rows, left, m.row);
+    if ide.settings.line_authors
+        && !main.has_selection()
+        && let (Some(b), Some((_, line))) = (ed.author(), rows.iter().find(|r| r.0 == caret_line))
+    {
+        let words = format!("{}, {}  ·  {}", b.author, git::ago(b.time), b.summary);
+        let x = left + line.galley.size().x + cw * 5.0;
+        let room = body.right() - 24.0 - x;
+        if room > cw * 12.0 {
+            let y = line.y + m.row / 2.0;
+            widgets::text(
+                &painter,
+                pos2(x, y),
+                Align2::LEFT_CENTER,
+                &words,
+                theme::ui(size - 1.0),
+                p.faint,
+                room,
+            );
+        }
+    }
 
     // ---- carets ------------------------------------------------------------
     let since = ed.blink.elapsed().as_millis();
@@ -365,13 +385,27 @@ fn hint_index(line: &Line, at: usize) -> usize {
 }
 
 fn color_tokens(ed: &mut Editor, from: usize, to: usize) {
-    let Some(s) = &ed.syntax else { return };
+    let lexer = ed.language.as_ref().and_then(|l| l.lexer);
+    if ed.syntax.is_none() && lexer.is_none() {
+        return;
+    }
     let rope = ed.buffer.rope();
     let start = rope.line_to_byte(from);
     let end = rope.line_to_byte((to + 1).min(rope.len_lines())).min(start + 400_000);
     let v = ed.buffer.version();
     if !ed.tokens.as_ref().is_some_and(|t| t.0 == v && t.1 == (start..end)) {
-        ed.tokens = Some((v, start..end, s.tokens(rope, start..end)));
+        let tokens = match (&ed.syntax, lexer) {
+            (Some(s), _) => s.tokens(rope, start..end),
+            (None, Some(f)) => (from..=to.min(ed.buffer.len_lines() - 1))
+                .flat_map(|l| {
+                    let base = rope.line_to_byte(l);
+                    let line = f(&ed.buffer.line_text(l)).into_iter();
+                    line.map(move |(r, t)| (r.start + base..r.end + base, t))
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        ed.tokens = Some((v, start..end, tokens));
     }
 }
 
@@ -383,12 +417,20 @@ fn line(ui: &Ui, ed: &Editor, l: usize, y: f32, m: &Metrics) -> Line {
         text = text.chars().take(MAX_LINE).collect();
     }
     let base = rope.line_to_byte(l);
-    let mut hints: Vec<(usize, String)> = Vec::new();
+    let mut hints: Vec<(usize, String, Color32)> = Vec::new();
     for h in ed.hints.iter().filter(|h| h.pos.line == l) {
         let col = h.pos.at(&ed.buffer) - rope.line_to_char(l);
         let byte = text.char_indices().nth(col).map_or(text.len(), |c| c.0);
         let label: String = h.label.trim().chars().take(40).collect();
-        hints.push((byte, format!(" {label} ")));
+        hints.push((byte, format!(" {label} "), p.dim));
+    }
+    for c in ed.colors.iter().filter(|c| c.pos.line == l) {
+        let col = c.pos.at(&ed.buffer) - rope.line_to_char(l);
+        let byte = text.char_indices().nth(col).map_or(text.len(), |c| c.0);
+        let [r, g, b, a] = c.rgba;
+        // On the ground of the editor, as it will look when it lets light through.
+        let c = theme::mix(p.editor, Color32::from_rgb(r, g, b), f32::from(a) / 255.0);
+        hints.push((byte, "■ ".into(), c));
     }
     hints.sort_by_key(|h| h.0);
     let unused: Vec<_> = ed
@@ -432,9 +474,9 @@ fn line(ui: &Ui, ed: &Editor, l: usize, y: f32, m: &Metrics) -> Line {
     let mut col = 0;
     let mut next_hint = hints.into_iter().peekable();
     for (i, &c) in cuts.iter().enumerate() {
-        while let Some((_, label)) = next_hint.next_if(|h| h.0 == c) {
+        while let Some((_, label, color)) = next_hint.next_if(|h| h.0 == c) {
             placed.push((col, label.chars().count()));
-            let mut f = TextFormat::simple(theme::mono(m.size * 0.86), p.dim);
+            let mut f = TextFormat::simple(theme::mono(m.size * 0.86), color);
             f.valign = egui::Align::Center;
             job.append(&label, 0.0, f);
         }

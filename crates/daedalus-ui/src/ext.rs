@@ -24,6 +24,18 @@ pub struct Extensions {
     pub actions: Vec<Action>,
     pub corners: Vec<Corner>,
     pub settings: Vec<SettingsPage>,
+    pub completers: Vec<Completer>,
+    pub previews: Vec<Preview>,
+}
+
+/// Completions a plugin knows by itself, for the word that begins at `start`.
+pub type Completer = fn(&Ide, &crate::editor::Editor, start: usize) -> Vec<daedalus_platform::lsp::Completion>;
+
+/// Shows a file as it will look, in the Preview window.
+#[derive(Clone, Copy)]
+pub struct Preview {
+    pub languages: &'static [&'static str],
+    pub ui: fn(&mut Ui, &mut Ide, text: &str),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

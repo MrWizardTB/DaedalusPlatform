@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use daedalus_platform::ext::Formatter;
 use daedalus_platform::lsp::{self, Client, Incoming, Pos, Severity};
 use daedalus_platform::text::search::fuzzy;
 use daedalus_platform::text::{Caret, Carets, Edit, EditKind, ops};
@@ -13,19 +14,71 @@ use serde_json::{Value, json};
 use crate::editor::{Completing, Editor};
 use crate::ide::{Content, Found, Ide, Tone};
 
+#[derive(Clone)]
 enum Ask {
-    Completion { path: PathBuf, start: usize },
-    CompletionDocs { path: PathBuf, label: String },
-    CompletionExtra { path: PathBuf },
-    Hover { path: PathBuf, pos: usize },
-    Signature { path: PathBuf },
+    Completion {
+        path: PathBuf,
+        start: usize,
+        round: u64,
+    },
+    CompletionDocs {
+        path: PathBuf,
+        label: String,
+    },
+    CompletionExtra {
+        path: PathBuf,
+    },
+    Hover {
+        path: PathBuf,
+        pos: usize,
+    },
+    Signature {
+        path: PathBuf,
+    },
     Definition,
-    References { name: String },
+    References {
+        name: String,
+    },
     Rename,
-    Format { path: PathBuf, save: bool, version: u64 },
-    Fixes { path: PathBuf },
+    Format {
+        path: PathBuf,
+        save: bool,
+        version: u64,
+    },
+    Fixes {
+        path: PathBuf,
+    },
     ResolveFix,
-    Hints { path: PathBuf, version: u64, line: usize },
+    Hints {
+        path: PathBuf,
+        version: u64,
+        line: usize,
+    },
+    Problems {
+        path: PathBuf,
+    },
+    Colors {
+        path: PathBuf,
+        version: u64,
+    },
+    Symbols {
+        name: String,
+    },
+    Imports,
+    /// For the server that asked, under its own number.
+    Relayed {
+        from: &'static str,
+        reply: &'static str,
+        number: Value,
+    },
+}
+
+/// A question, and who else could answer it if this server cannot.
+struct Asked {
+    why: Ask,
+    method: String,
+    params: Value,
+    rest: Vec<&'static str>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -42,7 +95,7 @@ pub struct Server {
     pub state: ServerState,
     client: Option<Client>,
     can: Value,
-    asked: HashMap<u64, Ask>,
+    asked: HashMap<u64, Asked>,
     /// The version of each open file the server knows.
     open: HashMap<PathBuf, u64>,
     restarts: usize,
@@ -57,6 +110,9 @@ pub struct Code {
     told: HashSet<&'static str>,
     /// The PATH of the user's shell was read: what is not found is missing.
     path_known: bool,
+    /// Which servers this project wants, looked up once.
+    wanted: HashMap<&'static str, bool>,
+    round: u64,
 }
 
 impl Code {
@@ -68,6 +124,12 @@ impl Code {
 
     pub fn restart(&mut self) {
         self.servers.clear();
+        self.wanted.clear();
+    }
+
+    /// The project's files changed, so it may want other servers now.
+    pub fn look_again(&mut self) {
+        self.wanted.clear();
     }
 
     pub fn closed(&mut self, path: &Path) {
@@ -88,11 +150,16 @@ impl Code {
         }
     }
 
-    fn who(&self, path: &Path, can: &str) -> Option<usize> {
-        self.servers.iter().position(|s| {
+    fn all(&self, path: &Path, can: &str) -> Vec<usize> {
+        let able = |s: &Server| {
             let v = &s.can[can];
             s.state == ServerState::Ready && s.open.contains_key(path) && (v.is_object() || v == true)
-        })
+        };
+        (0..self.servers.len()).filter(|i| able(&self.servers[*i])).collect()
+    }
+
+    fn who(&self, path: &Path, can: &str) -> Option<usize> {
+        self.all(path, can).first().copied()
     }
 
     pub fn can(&self, path: Option<&Path>, what: &str) -> bool {
@@ -100,15 +167,29 @@ impl Code {
     }
 
     fn ask(&mut self, path: &Path, can: &str, method: &str, params: Value, why: Ask) -> bool {
-        let Some(i) = self.who(path, can) else { return false };
-        self.ask_server(i, method, params, why)
+        let all = self.all(path, can);
+        let Some(i) = all.first() else { return false };
+        let rest = all[1..].iter().map(|i| self.servers[*i].id).collect();
+        self.ask_then(*i, method, params, why, rest)
     }
 
     fn ask_server(&mut self, i: usize, method: &str, params: Value, why: Ask) -> bool {
+        self.ask_then(i, method, params, why, Vec::new())
+    }
+
+    fn ask_then(&mut self, i: usize, method: &str, params: Value, why: Ask, rest: Vec<&'static str>) -> bool {
         let s = &mut self.servers[i];
         let Some(c) = &mut s.client else { return false };
-        let id = c.request(method, params);
-        s.asked.insert(id, why);
+        let id = c.request(method, params.clone());
+        s.asked.insert(
+            id,
+            Asked {
+                why,
+                method: method.into(),
+                params,
+                rest,
+            },
+        );
         true
     }
 
@@ -136,7 +217,15 @@ pub fn tick(ide: &mut Ide) {
             && let Some(l) = &e.language
         {
             for s in registry.servers_for(l.id) {
-                wanted.push((s.id, e.path.clone(), l.id));
+                let project = ide.project.as_ref();
+                let on = *ide
+                    .code
+                    .wanted
+                    .entry(s.id)
+                    .or_insert_with(|| project.is_some_and(|p| (s.wanted)(p)));
+                if on {
+                    wanted.push((s.id, e.path.clone(), l.id));
+                }
             }
         }
     }
@@ -161,6 +250,7 @@ pub fn tick(ide: &mut Ide) {
         sync(ide, i, &path, language);
     }
     hints(ide);
+    colors(ide);
 }
 
 fn sync(ide: &mut Ide, i: usize, path: &Path, language: &str) {
@@ -174,7 +264,26 @@ fn sync(ide: &mut Ide, i: usize, path: &Path, language: &str) {
     match s.open.insert(path.to_path_buf(), version) {
         None => c.open(path, language, version, &text),
         Some(v) if v != version => c.change(path, version, &text),
-        Some(_) => {}
+        Some(_) => return,
+    }
+    ask_problems(ide, i, path);
+}
+
+/// Some servers tell the problems of a file only when they are asked.
+fn ask_problems(ide: &mut Ide, i: usize, path: &Path) {
+    let s = &ide.code.servers[i];
+    if s.state != ServerState::Ready || !s.can["diagnosticProvider"].is_object() {
+        return;
+    }
+    let params = json!({"textDocument": {"uri": lsp::to_uri(path)}});
+    let why = Ask::Problems { path: path.into() };
+    ide.code.ask_server(i, "textDocument/diagnostic", params, why);
+}
+
+fn ask_all_problems(ide: &mut Ide, i: usize) {
+    let open: Vec<PathBuf> = ide.code.servers[i].open.keys().cloned().collect();
+    for path in open {
+        ask_problems(ide, i, &path);
     }
 }
 
@@ -234,11 +343,17 @@ fn receive(ide: &mut Ide, i: usize, m: Incoming) {
         Incoming::Ready(can) => {
             ide.code.servers[i].can = can;
             ide.code.servers[i].state = ServerState::Ready;
+            ask_all_problems(ide, i);
         }
         Incoming::Notification { method, params } => {
-            if method == "textDocument/publishDiagnostics" {
+            let id = ide.code.servers[i].id;
+            let relay = ide.registry.servers.iter().find(|s| s.id == id).and_then(|s| s.relay);
+            if let Some(r) = relay.filter(|r| r.ask == method) {
+                relayed(ide, i, r, &params);
+            } else if method == "workspace/diagnostic/refresh" {
+                ask_all_problems(ide, i);
+            } else if method == "textDocument/publishDiagnostics" {
                 let path = params["uri"].as_str().and_then(lsp::from_uri);
-                let id = ide.code.servers[i].id;
                 if let Some(e) = path.and_then(|p| ide.editor_of(&p)) {
                     e.problems.insert(id, lsp::diagnostics(&params));
                     // The server knows more now, for example new packages.
@@ -249,7 +364,7 @@ fn receive(ide: &mut Ide, i: usize, m: Incoming) {
         Incoming::ApplyEdit(edit) => ide.apply_edits(lsp::workspace_edit(&edit)),
         Incoming::Response { id, result } => {
             if let Some(why) = ide.code.servers[i].asked.remove(&id) {
-                answer(ide, i, why, result);
+                answered(ide, i, why, result);
             }
         }
         Incoming::Exited(why) => {
@@ -282,6 +397,44 @@ fn receive(ide: &mut Ide, i: usize, m: Incoming) {
     }
 }
 
+fn relayed(ide: &mut Ide, i: usize, r: daedalus_platform::ext::Relay, params: &Value) {
+    let from = ide.code.servers[i].id;
+    let to = ide.code.servers.iter().position(|s| s.id == r.server);
+    // One question, or a list of them.
+    let one = if params[0].is_array() { &params[0] } else { params };
+    let number = one[0].clone();
+    let command = json!({"command": r.command, "arguments": [one[1], one[2]]});
+    let why = Ask::Relayed {
+        from,
+        reply: r.reply,
+        number: number.clone(),
+    };
+    let asked = to.is_some_and(|t| ide.code.ask_server(t, "workspace/executeCommand", command, why));
+    if !asked && let Some(c) = &ide.code.servers[i].client {
+        c.notify(r.reply, json!([[number, null]]));
+    }
+}
+
+/// The next server is asked if this one has nothing to say.
+fn answered(ide: &mut Ide, i: usize, a: Asked, result: Result<Value, String>) {
+    let nothing = match &result {
+        Err(_) | Ok(Value::Null) => true,
+        Ok(Value::Array(l)) => l.is_empty(),
+        Ok(v) => matches!(a.why, Ask::Rename) && lsp::workspace_edit(v).is_empty(),
+    };
+    if nothing {
+        let mut rest = a.rest.into_iter();
+        while let Some(id) = rest.next() {
+            if let Some(n) = ide.code.servers.iter().position(|s| s.id == id) {
+                let left = rest.collect();
+                ide.code.ask_then(n, &a.method, a.params, a.why, left);
+                return;
+            }
+        }
+    }
+    answer(ide, i, a.why, result);
+}
+
 fn answer(ide: &mut Ide, i: usize, why: Ask, result: Result<Value, String>) {
     let v = match result {
         Ok(v) => v,
@@ -290,8 +443,11 @@ fn answer(ide: &mut Ide, i: usize, why: Ask, result: Result<Value, String>) {
             if let Ask::Rename | Ask::Format { .. } = why {
                 ide.note(Tone::Warning, "The language server refused", &e);
             }
-            if let Ask::References { .. } = why {
+            if let Ask::References { .. } | Ask::Symbols { .. } = why {
                 ide.found.busy = false;
+            }
+            if let Ask::Relayed { from, reply, number } = &why {
+                tell(ide, from, reply, json!([[number, null]]));
             }
             if let Ask::Format { path, save: true, .. } = why {
                 save_path(ide, &path);
@@ -301,21 +457,30 @@ fn answer(ide: &mut Ide, i: usize, why: Ask, result: Result<Value, String>) {
     };
     let syntaxes = ide.syntaxes.clone();
     match why {
-        Ask::Completion { path, start } => {
-            let (items, incomplete) = lsp::completions(&v);
+        Ask::Completion { path, start, round } => {
+            let (mut items, incomplete) = lsp::completions(&v);
+            let id = ide.code.servers[i].id;
+            items.iter_mut().for_each(|c| c.server = id);
+            if ide.code.round != round {
+                return;
+            }
             let Some(e) = ide.editor_of(&path) else { return };
             let head = e.carets.primary().head;
             if head < start || ops::word_at(&e.buffer, head).start != start {
                 return;
             }
-            let mut c = Completing {
-                start,
-                items,
-                incomplete,
-                ..Completing::default()
-            };
+            // Several servers may answer; words are only for when none does.
+            let mut c = e.completing.take().filter(|c| c.round == round).unwrap_or_default();
+            if c.guessed && !items.is_empty() {
+                c.items.clear();
+                c.guessed = false;
+            }
+            (c.start, c.round) = (start, round);
+            c.incomplete |= incomplete;
+            c.items.extend(items);
             if c.items.is_empty() {
                 c.items = words(e, start);
+                c.guessed = true;
             }
             rank(e, &mut c);
             e.completing = (!c.shown.is_empty()).then_some(c);
@@ -347,8 +512,11 @@ fn answer(ide: &mut Ide, i: usize, why: Ask, result: Result<Value, String>) {
         }
         Ask::Hover { path, pos } => {
             let text = lsp::markup(&v["contents"]);
-            if let Some(e) = ide.editor_of(&path).filter(|e| e.hover.pos == pos) {
-                e.hover.text = text;
+            if let Some(e) = ide.editor_of(&path).filter(|e| e.hover.pos == pos && !text.is_empty()) {
+                if !e.hover.text.is_empty() {
+                    e.hover.text.push_str("\n\n");
+                }
+                e.hover.text.push_str(&text);
             }
         }
         Ask::Signature { path } => {
@@ -410,6 +578,40 @@ fn answer(ide: &mut Ide, i: usize, why: Ask, result: Result<Value, String>) {
                 e.hints = lsp::inlay_hints(&v);
             }
         }
+        Ask::Problems { path } => {
+            let id = ide.code.servers[i].id;
+            if v["kind"] != "unchanged"
+                && let Some(e) = ide.editor_of(&path)
+            {
+                e.problems.insert(id, lsp::diagnostics(&v));
+            }
+        }
+        Ask::Colors { path, version } => {
+            if let Some(e) = ide.editor_of(&path).filter(|e| e.buffer.version() == version) {
+                e.colors = lsp::colors(&v);
+            }
+        }
+        Ask::Symbols { name } => {
+            let found = lsp::symbols(&v);
+            let places: Vec<lsp::Location> = found.into_iter().map(|f| f.1).collect();
+            show_places(ide, format!("Symbols like {name}"), &places);
+        }
+        Ask::Imports => {
+            for f in v.as_array().into_iter().flatten() {
+                run_fix(ide, i, f);
+            }
+        }
+        Ask::Relayed { from, reply, number } => {
+            let body = if v["body"].is_null() { &v } else { &v["body"] };
+            tell(ide, from, reply, json!([[number, body]]));
+        }
+    }
+}
+
+fn tell(ide: &Ide, server: &str, method: &str, params: Value) {
+    let s = ide.code.servers.iter().find(|s| s.id == server);
+    if let Some(c) = s.and_then(|s| s.client.as_ref()) {
+        c.notify(method, params);
     }
 }
 
@@ -495,8 +697,17 @@ pub fn rank(e: &Editor, c: &mut Completing) {
         .filter_map(|(i, it)| {
             // Some servers filter on the text from an earlier start (".name").
             let name = it.filter.trim_start_matches(['.', '<', '"', '\'', '/', '@', ':']);
-            let mut s = fuzzy(&typed, name)?.0;
-            if name.starts_with(&typed) {
+            // A server may know a longer word, such as "mt-4", than the
+            // editor does.
+            let from = it.edit.as_ref().map_or(c.start, |d| d.range.start.at(&e.buffer));
+            let longer = (from < c.start).then(|| e.buffer.slice(from..head.max(from)));
+            let typed = longer.as_ref().filter(|l| fuzzy(l, name).is_some()).unwrap_or(&typed);
+            let mut s = fuzzy(typed, name)?.0;
+            if longer.is_some() && !std::ptr::eq(typed, longer.as_ref().unwrap_or(typed)) {
+                // Only its end fits: not what is being typed.
+                s -= 60;
+            }
+            if name.starts_with(typed) {
                 s += 40;
             }
             Some((if it.deprecated { s - 30 } else { s }, i))
@@ -518,11 +729,9 @@ pub fn typed(ide: &mut Ide, ed: &mut Editor, ch: char) {
     let path = ed.path.clone();
     let word = ch.is_alphanumeric() || ch == '_' || ch == '$';
     let trigger = |code: &Code, can: &str, key: &str| {
-        code.who(&path, can).is_some_and(|i| {
-            code.servers[i].can[can][key]
-                .as_array()
-                .is_some_and(|a| a.iter().any(|t| t.as_str() == Some(&ch.to_string())))
-        })
+        code.all(&path, can)
+            .into_iter()
+            .any(|i| triggers(&code.servers[i], can, key, ch))
     };
     if trigger(&ide.code, "signatureHelpProvider", "triggerCharacters") {
         ask_later(
@@ -565,6 +774,11 @@ pub fn typed(ide: &mut Ide, ed: &mut Editor, ch: char) {
     }
 }
 
+fn triggers(s: &Server, can: &str, key: &str, ch: char) -> bool {
+    let list = s.can[can][key].as_array();
+    list.is_some_and(|a| a.iter().any(|t| t.as_str() == Some(&ch.to_string())))
+}
+
 /// Asks for completions at the caret.
 pub fn complete(ide: &mut Ide, ed: &mut Editor, trigger: Option<char>) {
     let start = ops::word_at(&ed.buffer, ed.carets.primary().head).start;
@@ -572,18 +786,36 @@ pub fn complete(ide: &mut Ide, ed: &mut Editor, trigger: Option<char>) {
         Some(t) => json!({"triggerKind": 2, "triggerCharacter": t.to_string()}),
         None => json!({"triggerKind": 1}),
     };
-    let asked = ask_with(
-        ide,
-        ed,
-        "completionProvider",
-        "textDocument/completion",
-        json!({"context": context}),
-        |path, _| Ask::Completion { path, start },
-    );
+    send_text(ide, ed);
+    ide.code.round += 1;
+    let round = ide.code.round;
+    let mut params = lsp::place(&ed.path, Pos::of(&ed.buffer, ed.carets.primary().head));
+    params["context"] = context;
+    let mut asked = false;
+    for i in ide.code.all(&ed.path, "completionProvider") {
+        if trigger.is_none_or(|t| triggers(&ide.code.servers[i], "completionProvider", "triggerCharacters", t)) {
+            let why = Ask::Completion {
+                path: ed.path.clone(),
+                start,
+                round,
+            };
+            asked |= ide.code.ask_server(i, "textDocument/completion", params.clone(), why);
+        }
+    }
+    // What plugins know, such as the tables of a database.
+    let mut items: Vec<lsp::Completion> = Vec::new();
+    for f in ide.completers.clone() {
+        items.extend(f(ide, ed, start));
+    }
+    let known = !items.is_empty();
     if !asked && trigger.is_none() {
+        items.extend(words(ed, start));
+    }
+    if known || (!asked && trigger.is_none()) {
         let mut c = Completing {
             start,
-            items: words(ed, start),
+            items,
+            round,
             ..Completing::default()
         };
         rank(ed, &mut c);
@@ -620,7 +852,7 @@ pub fn accept(ide: &mut Ide, ed: &mut Editor) {
         }
     });
     if item.extra.is_empty() && !item.raw.is_null() {
-        resolve(ide, ed, &item.raw, |path| Ask::CompletionExtra { path });
+        resolve(ide, ed, item.server, &item.raw, |path| Ask::CompletionExtra { path });
     }
 }
 
@@ -633,13 +865,13 @@ pub fn describe(ide: &mut Ide, ed: &mut Editor) {
     if c.docs.as_ref().is_some_and(|d| d.0 == item.label) || item.raw.is_null() {
         return;
     }
-    let (label, raw) = (item.label.clone(), item.raw.clone());
+    let (label, raw, server) = (item.label.clone(), item.raw.clone(), item.server);
     c.docs = Some((label.clone(), lsp::markup(&raw["documentation"])));
-    resolve(ide, ed, &raw, |path| Ask::CompletionDocs { path, label });
+    resolve(ide, ed, server, &raw, |path| Ask::CompletionDocs { path, label });
 }
 
-fn resolve(ide: &mut Ide, ed: &Editor, raw: &Value, why: impl FnOnce(PathBuf) -> Ask) {
-    if let Some(i) = ide.code.who(&ed.path, "completionProvider")
+fn resolve(ide: &mut Ide, ed: &Editor, server: &str, raw: &Value, why: impl FnOnce(PathBuf) -> Ask) {
+    if let Some(i) = ide.code.servers.iter().position(|s| s.id == server)
         && ide.code.servers[i].can["completionProvider"]["resolveProvider"] == true
     {
         ide.code
@@ -662,6 +894,16 @@ fn ask_with(
     more: Value,
     why: impl FnOnce(PathBuf, usize) -> Ask,
 ) -> bool {
+    send_text(ide, ed);
+    let head = ed.carets.primary().head;
+    let mut params = lsp::place(&ed.path, Pos::of(&ed.buffer, head));
+    if let (Some(p), Value::Object(m)) = (params.as_object_mut(), more) {
+        p.extend(m);
+    }
+    ide.code.ask(&ed.path, can, method, params, why(ed.path.clone(), head))
+}
+
+fn send_text(ide: &mut Ide, ed: &Editor) {
     let version = ed.buffer.version() + 1;
     for s in &mut ide.code.servers {
         if let (Some(c), Some(v)) = (&s.client, s.open.get_mut(&ed.path))
@@ -671,12 +913,6 @@ fn ask_with(
             *v = version;
         }
     }
-    let head = ed.carets.primary().head;
-    let mut params = lsp::place(&ed.path, Pos::of(&ed.buffer, head));
-    if let (Some(p), Value::Object(m)) = (params.as_object_mut(), more) {
-        p.extend(m);
-    }
-    ide.code.ask(&ed.path, can, method, params, why(ed.path.clone(), head))
 }
 
 pub fn hover(ide: &mut Ide, ed: &mut Editor, pos: usize) {
@@ -685,8 +921,10 @@ pub fn hover(ide: &mut Ide, ed: &mut Editor, pos: usize) {
         path: ed.path.clone(),
         pos,
     };
-    ide.code
-        .ask(&ed.path, "hoverProvider", "textDocument/hover", params, why);
+    for i in ide.code.all(&ed.path, "hoverProvider") {
+        ide.code
+            .ask_server(i, "textDocument/hover", params.clone(), why.clone());
+    }
 }
 
 fn at_caret(ide: &mut Ide) -> Option<(PathBuf, Value, String)> {
@@ -763,8 +1001,81 @@ pub fn rename(ide: &mut Ide, to: &str) {
     }
 }
 
+/// The formatter of a plugin that this project wants for the file.
+fn formatter(ide: &Ide, path: &Path) -> Option<Formatter> {
+    let language = ide.registry.language_of(path)?.id;
+    let project = ide.project.as_ref().filter(|_| ide.trusted)?;
+    let server = ide.code.can(Some(path), "documentFormattingProvider");
+    let list = ide.registry.formatters.iter();
+    list.filter(|f| f.languages.contains(&language))
+        .find(|f| (f.wanted)(project, server))
+        .copied()
+}
+
+pub fn can_format(ide: &Ide) -> bool {
+    let path = ide.active_path();
+    ide.code.can(path.as_deref(), "documentFormattingProvider") || path.is_some_and(|p| formatter(ide, &p).is_some())
+}
+
+/// Alt+Enter's list in one step: imports in order, unused ones gone.
+pub fn imports(ide: &mut Ide) {
+    let Some((path, _, _)) = at_caret(ide) else { return };
+    let params = json!({
+        "textDocument": {"uri": lsp::to_uri(&path)},
+        "range": lsp::range_json(&(Pos::default()..Pos::default())),
+        "context": {"diagnostics": [], "only": ["source.organizeImports"]},
+    });
+    let can = "codeActionProvider";
+    if !ide
+        .code
+        .ask(&path, can, "textDocument/codeAction", params, Ask::Imports)
+    {
+        no_help(ide, "Optimize Imports");
+    }
+}
+
+/// Functions, classes and types of the whole project.
+pub fn symbols(ide: &mut Ide, name: &str) {
+    let able = |s: &Server| s.state == ServerState::Ready && s.can["workspaceSymbolProvider"] != Value::Null;
+    let ready = |s: &Server| able(s) && s.can["workspaceSymbolProvider"] != false;
+    let all: Vec<usize> = (0..ide.code.servers.len())
+        .filter(|i| ready(&ide.code.servers[*i]))
+        .collect();
+    let Some(first) = all.first() else {
+        no_help(ide, "Go to Symbol");
+        return;
+    };
+    let rest = all[1..].iter().map(|i| ide.code.servers[*i].id).collect();
+    let why = Ask::Symbols { name: name.into() };
+    ide.code
+        .ask_then(*first, "workspace/symbol", json!({"query": name}), why, rest);
+}
+
 pub fn format(ide: &mut Ide, save: bool) {
     let Some((path, _, _)) = at_caret(ide) else { return };
+    if let (Some(f), Some(project)) = (formatter(ide, &path), ide.project.clone()) {
+        let Some(e) = ide.editor() else { return };
+        let (text, version, env) = (e.buffer.rope().to_string(), e.buffer.version(), ide.env.clone());
+        ide.jobs.run(
+            move || ((f.run)(&env, &project, &path, &text), path, text),
+            move |ide, (done, path, old)| {
+                match done {
+                    Ok(new) => {
+                        let syntaxes = ide.syntaxes.clone();
+                        let e = ide.editor_of(&path);
+                        if let Some(e) = e.filter(|e| e.buffer.version() == version && new != old) {
+                            e.set_text(&new, &syntaxes);
+                        }
+                    }
+                    Err(e) => ide.note(Tone::Warning, &format!("{} could not format the file", f.name), &e),
+                }
+                if save {
+                    save_path(ide, &path);
+                }
+            },
+        );
+        return;
+    }
     let Some(e) = ide.editor() else { return };
     let tab = e.rules.indent == "\t";
     let size = if tab { 4 } else { e.rules.indent.len() };
@@ -897,6 +1208,27 @@ fn hints(ide: &mut Ide) {
         && let Some(e) = ide.editor_mut()
     {
         e.hints_for = Some((version, block));
+    }
+}
+
+/// The colours that are written in the file, shown beside them.
+fn colors(ide: &mut Ide) {
+    let Some(e) = ide.editor_mut() else { return };
+    let (path, version) = (e.path.clone(), e.buffer.version());
+    if e.colors_for == Some(version) || e.changed_at.elapsed() < Duration::from_millis(300) {
+        return;
+    }
+    let params = json!({"textDocument": {"uri": lsp::to_uri(&path)}});
+    let why = Ask::Colors {
+        path: path.clone(),
+        version,
+    };
+    if ide
+        .code
+        .ask(&path, "colorProvider", "textDocument/documentColor", params, why)
+        && let Some(e) = ide.editor_mut()
+    {
+        e.colors_for = Some(version);
     }
 }
 

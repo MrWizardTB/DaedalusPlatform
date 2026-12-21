@@ -15,13 +15,13 @@ use daedalus_platform::project::{self, Project};
 use daedalus_platform::settings::{Memory, Settings, ThemeChoice};
 use daedalus_platform::syntax::Syntaxes;
 use daedalus_platform::text::{Caret, Carets};
-use daedalus_platform::{lsp, search};
+use daedalus_platform::{history, lsp, search};
 
 use crate::code::Code;
 use crate::debug::Debug;
 use crate::diff::DiffView;
 use crate::editor::Editor;
-use crate::ext::{Action, Corner, Dialog, SettingsPage, Side};
+use crate::ext::{Action, Completer, Corner, Dialog, Preview, SettingsPage, Side};
 use crate::keys::Keymap;
 use crate::run::Runs;
 use crate::theme;
@@ -29,6 +29,7 @@ use crate::theme;
 pub enum Content {
     Editor(Box<Editor>),
     Diff(Box<DiffView>),
+    Picture(Box<crate::picture::Picture>),
     /// A file that cannot be shown as text, and why.
     Message(String),
     /// Only while it is being drawn.
@@ -111,6 +112,8 @@ pub struct Ide {
     pub keymap: Keymap,
     pub windows: Vec<WindowInfo>,
     pub corners: Vec<Corner>,
+    pub completers: Vec<Completer>,
+    pub previews: Vec<Preview>,
     pub settings_pages: Vec<SettingsPage>,
     /// Every plugin: id, name, description.
     pub plugins: Vec<(&'static str, &'static str, &'static str)>,
@@ -163,6 +166,8 @@ pub struct Setup {
     pub actions: Vec<Action>,
     pub windows: Vec<WindowInfo>,
     pub corners: Vec<Corner>,
+    pub completers: Vec<Completer>,
+    pub previews: Vec<Preview>,
     pub settings_pages: Vec<SettingsPage>,
     pub plugins: Vec<(&'static str, &'static str, &'static str)>,
 }
@@ -190,6 +195,8 @@ impl Ide {
             keymap,
             windows: s.windows,
             corners: s.corners,
+            completers: s.completers,
+            previews: s.previews,
             settings_pages: s.settings_pages,
             plugins: s.plugins,
             jobs: Jobs::new(move || wake.request_repaint()),
@@ -407,6 +414,7 @@ impl Ide {
     /// Reads the file list, the run configurations and Git again.
     pub fn files_changed(&mut self) {
         self.tree_version += 1;
+        self.code.look_again();
         let Some(p) = self.project.clone() else { return };
         let registry = self.registry.clone();
         self.jobs.run(
@@ -446,6 +454,7 @@ impl Ide {
                         for t in &mut ide.tabs {
                             if let Content::Editor(e) = &mut t.content {
                                 e.head = None;
+                                e.blame = None;
                             }
                         }
                     }
@@ -522,7 +531,9 @@ impl Ide {
             self.focus_editor = true;
             return;
         }
+        let picture = crate::picture::Picture::open(path);
         let content = match project::read_text(path) {
+            _ if picture.is_some() => picture.map_or(Content::Away, |p| Content::Picture(Box::new(p))),
             Ok(text) => Content::Editor(Box::new(Editor::new(path, &text, &self.registry, &self.syntaxes))),
             Err(e) => Content::Message(e),
         };
@@ -621,6 +632,11 @@ impl Ide {
         }
         e.tidy_for_save(trim, newline, &self.syntaxes);
         let path = e.path.clone();
+        // What was there before the first change is a version too.
+        if let Ok(old) = project::read_text(&path) {
+            history::keep(&self.env.data, &path, &old);
+        }
+        history::keep(&self.env.data, &path, &e.buffer.rope().to_string());
         match project::write_file(&path, &e.buffer.to_disk()) {
             Ok(()) => {
                 e.buffer.mark_saved();
@@ -636,11 +652,7 @@ impl Ide {
     }
 
     pub fn save(&mut self) {
-        if self.settings.format_on_save
-            && self
-                .code
-                .can(self.active_path().as_deref(), "documentFormattingProvider")
-        {
+        if self.settings.format_on_save && self.editor().is_some() && crate::code::can_format(self) {
             crate::code::format(self, true);
             return;
         }
@@ -948,6 +960,20 @@ impl Ide {
             if e.head.is_none() {
                 e.head = Some(git::head_text(&e.path));
                 e.marks_version = None;
+            }
+            if e.blame.is_none() && self.settings.line_authors {
+                e.blame = Some(None);
+                if matches!(e.head, Some(Some(_))) {
+                    let (env, path) = (self.env.clone(), e.path.clone());
+                    self.jobs.run(
+                        move || (git::blame(&env, &path), path),
+                        |ide, (blame, path)| {
+                            if let Some(e) = ide.editor_of(&path) {
+                                e.blame = Some(blame);
+                            }
+                        },
+                    );
+                }
             }
             for (from, by) in e.shifts.drain(..) {
                 let marks = self.bookmarks.iter_mut().filter(|b| b.0 == e.path).map(|b| &mut b.1);

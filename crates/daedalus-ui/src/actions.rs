@@ -145,6 +145,8 @@ pub fn all() -> Vec<Action> {
             code::format(i, false)
         })
         .editor(),
+        a("imports", "Optimize Imports", "Code", "Ctrl+Alt+O", code::imports).editor(),
+        a("refactor", "Refactor This…", "Code", "Ctrl+Alt+Shift+T", code::fixes).editor(),
         in_editor("comment", "-Comment with Line Comment", "Code", "Ctrl+Slash", |e, s| {
             e.comment(false, s)
         }),
@@ -220,6 +222,22 @@ pub fn all() -> Vec<Action> {
             "Ctrl+Shift+A",
             search(Tab::Actions),
         ),
+        a(
+            "find-project-symbol",
+            "Go to Symbol in Project…",
+            "Navigate",
+            "Ctrl+Alt+Shift+N",
+            |i| {
+                i.dialogs.push(Box::new(dialogs::Ask::new(
+                    "Go to Symbol in Project",
+                    "Name of a function, class or type",
+                    "",
+                    "Find",
+                    code::symbols,
+                )));
+            },
+        )
+        .when(has_project),
         a("recent", "Recent Files…", "Navigate", "Ctrl+E", search(Tab::Recent)).when(has_project),
         a("go-to-line", "Go to Line…", "Navigate", "Ctrl+G", |i| {
             let at = i
@@ -453,6 +471,21 @@ pub fn all() -> Vec<Action> {
         })
         .when(|i| i.editor().is_some_and(|e| matches!(e.head, Some(Some(_)))))
         .icon("diff"),
+        a("local-history", "Local History…", "Git", "Alt+Shift+H", |i| {
+            if let Some(p) = i.editor().map(|e| e.path.clone()) {
+                i.dialogs.push(Box::new(dialogs::History::new(i, &p)));
+            }
+        })
+        .when(|i| i.editor().is_some())
+        .icon("clock"),
+        a("stash", "-Stash Changes", "Git", "", |i| {
+            i.git_run(&["stash", "push", "--include-untracked"], "The changes are put aside")
+        })
+        .when(has_git),
+        a("unstash", "Bring Back Stashed Changes", "Git", "", |i| {
+            i.git_run(&["stash", "pop"], "The changes are back")
+        })
+        .when(has_git),
         a("git-init", "Create Git Repository", "Git", "", |i| {
             let Some(root) = i.project.as_ref().map(|p| p.root.clone()) else {
                 return;

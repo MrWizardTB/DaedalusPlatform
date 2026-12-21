@@ -132,6 +132,15 @@ pub fn link(ui: &mut Ui, label: &str) -> Response {
 
 /// A one-line text field.
 pub fn field(ui: &mut Ui, id: Id, value: &mut String, hint: &str, width: f32) -> Response {
+    line(ui, id, value, hint, width, false)
+}
+
+/// A field that shows dots instead of what is typed.
+pub fn secret(ui: &mut Ui, id: Id, value: &mut String, hint: &str, width: f32) -> Response {
+    line(ui, id, value, hint, width, true)
+}
+
+fn line(ui: &mut Ui, id: Id, value: &mut String, hint: &str, width: f32, hidden: bool) -> Response {
     let p = theme::p();
     let focused = ui.memory(|m| m.has_focus(id));
     let edge = if focused {
@@ -146,6 +155,7 @@ pub fn field(ui: &mut Ui, id: Id, value: &mut String, hint: &str, width: f32) ->
         .inner_margin(Margin::symmetric(8, 5));
     TextEdit::singleline(value)
         .id(id)
+        .password(hidden)
         .hint_text(egui::RichText::new(hint).color(p.faint))
         .desired_width(width - 16.0)
         .frame(frame)

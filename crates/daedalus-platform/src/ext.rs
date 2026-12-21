@@ -22,6 +22,8 @@ pub struct Language {
     /// Whole file names, such as "Makefile".
     pub file_names: &'static [&'static str],
     pub grammar: Option<tree_sitter::Language>,
+    /// Colours of one line in bytes, for small formats without a grammar.
+    pub lexer: Option<Lexer>,
     /// Queries with the usual capture names (`@keyword`, `@string`, …).
     pub highlights: String,
     /// Other languages inside this one.
@@ -51,6 +53,9 @@ pub struct Language {
     /// new text with `|` where the caret goes. Gets the line up to the caret.
     pub expand: Option<Expand>,
 }
+
+/// Gets one line, without its end.
+pub type Lexer = fn(line: &str) -> Vec<(std::ops::Range<usize>, crate::syntax::Token)>;
 
 /// Gets the line up to the caret.
 pub type Expand = fn(line: &str) -> Option<(usize, String)>;
@@ -121,6 +126,52 @@ pub struct ServerSpec {
     pub settings: fn(section: &str) -> serde_json::Value,
     /// What to do when it is not installed.
     pub missing: &'static str,
+    /// Only for projects that use what it knows. Reads files only.
+    pub wanted: fn(&Project) -> bool,
+    /// Answers requests of the server that are not part of the protocol.
+    pub answer: fn(method: &str, params: &serde_json::Value) -> Option<serde_json::Value>,
+    /// Questions it has for another server.
+    pub relay: Option<Relay>,
+}
+
+impl Default for ServerSpec {
+    fn default() -> Self {
+        Self {
+            id: "",
+            name: "",
+            languages: &[],
+            launch: |_| None,
+            options: |_, _| serde_json::Value::Null,
+            settings: |_| serde_json::Value::Null,
+            missing: "",
+            wanted: |_| true,
+            answer: |_, _| None,
+            relay: None,
+        }
+    }
+}
+
+/// A server that asks another one: its notification `ask` with
+/// `[[id, command, arguments]]` becomes `command` of `server`, and the answer
+/// goes back as the notification `reply` with `[[id, body]]`.
+#[derive(Clone, Copy)]
+pub struct Relay {
+    pub ask: &'static str,
+    pub server: &'static str,
+    pub command: &'static str,
+    pub reply: &'static str,
+}
+
+/// Formats files instead of a language server.
+#[derive(Clone, Copy)]
+pub struct Formatter {
+    pub name: &'static str,
+    pub languages: &'static [&'static str],
+    /// Does this project want it for such files? Reads files only. The second
+    /// value says whether a language server could do it as well.
+    pub wanted: fn(&Project, server: bool) -> bool,
+    /// The new text. Runs off the UI thread.
+    pub run: fn(&Env, &Project, &Path, &str) -> Result<String, String>,
 }
 
 /// Something that can be run, as saved in the project.
@@ -274,6 +325,7 @@ pub struct Registry {
     pub languages: Vec<Arc<Language>>,
     pub file_types: Vec<FileType>,
     pub servers: Vec<ServerSpec>,
+    pub formatters: Vec<Formatter>,
     pub run_types: Vec<Arc<dyn RunType>>,
     pub templates: Vec<Template>,
     /// Folders that are built or downloaded, never written by hand.

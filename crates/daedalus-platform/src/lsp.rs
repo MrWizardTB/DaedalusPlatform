@@ -93,12 +93,12 @@ impl Client {
         ))
         .ok();
         let back = tx.clone();
-        let settings = spec.settings;
+        let (settings, own) = (spec.settings, spec.answer);
         let server = spec.name;
         std::thread::spawn(move || {
             let mut r = BufReader::new(stdout);
             while let Some(m) = read_message(&mut r) {
-                handle(m, &back, settings, &on);
+                handle(m, &back, settings, own, &on);
             }
             let code = child.wait().ok().and_then(|s| s.code());
             let words = last_words.lock().map(|w| w.clone()).unwrap_or_default();
@@ -228,7 +228,13 @@ fn read_message(r: &mut impl BufRead) -> Option<Value> {
     Some(serde_json::from_slice(&body).unwrap_or(Value::Null))
 }
 
-fn handle(mut m: Value, back: &Sender<Out>, settings: fn(&str) -> Value, on: &impl Fn(Incoming)) {
+fn handle(
+    mut m: Value,
+    back: &Sender<Out>,
+    settings: fn(&str) -> Value,
+    own: fn(&str, &Value) -> Option<Value>,
+    on: &impl Fn(Incoming),
+) {
     let method = m["method"].as_str().map(str::to_string);
     let params = m["params"].take();
     match (method, m.get("id").cloned()) {
@@ -245,7 +251,14 @@ fn handle(mut m: Value, back: &Sender<Out>, settings: fn(&str) -> Value, on: &im
                     on(Incoming::ApplyEdit(params["edit"].clone()));
                     json!({"applied": true})
                 }
-                _ => Value::Null,
+                "workspace/diagnostic/refresh" => {
+                    on(Incoming::Notification {
+                        method: method.clone(),
+                        params: Value::Null,
+                    });
+                    Value::Null
+                }
+                _ => own(&method, &params).unwrap_or_default(),
             };
             back.send(Out::Now(json!({"jsonrpc": "2.0", "id": id, "result": result})))
                 .ok();
@@ -281,7 +294,8 @@ fn capabilities() -> Value {
         "workspace": {
             "applyEdit": true, "configuration": true, "workspaceFolders": true,
             "workspaceEdit": {"documentChanges": true},
-            "didChangeConfiguration": {"dynamicRegistration": false},
+            "didChangeConfiguration": {"dynamicRegistration": false}, "symbol": {},
+            "diagnostics": {"refreshSupport": true},
         },
         "textDocument": {
             "synchronization": {"didSave": true},
@@ -298,7 +312,7 @@ fn capabilities() -> Value {
             "signatureHelp": {"signatureInformation": {"parameterInformation": {"labelOffsetSupport": true}, "activeParameterSupport": true}},
             "definition": {"linkSupport": true}, "references": {}, "rename": {"prepareSupport": false},
             "typeDefinition": {"linkSupport": true}, "implementation": {"linkSupport": true},
-            "formatting": {}, "rangeFormatting": {}, "inlayHint": {},
+            "formatting": {}, "rangeFormatting": {}, "inlayHint": {}, "diagnostic": {}, "colorProvider": {},
             "codeAction": {
                 "codeActionLiteralSupport": {"codeActionKind": {"valueSet": ["quickfix", "refactor", "source"]}},
                 "resolveSupport": {"properties": ["edit"]}, "dataSupport": true,
@@ -404,8 +418,13 @@ pub struct Diagnostic {
     pub raw: Value,
 }
 
+/// Pushed by the server, or its answer when it was asked.
 pub fn diagnostics(params: &Value) -> Vec<Diagnostic> {
-    let list = params["diagnostics"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let list = params["diagnostics"]
+        .as_array()
+        .or(params["items"].as_array())
+        .map(Vec::as_slice)
+        .unwrap_or_default();
     list.iter()
         .map(|d| Diagnostic {
             range: read_range(&d["range"]),
@@ -529,6 +548,8 @@ pub struct Completion {
     pub extra: Vec<TextEdit>,
     pub deprecated: bool,
     pub raw: Value,
+    /// The server that offered it.
+    pub server: &'static str,
 }
 
 /// The items, and whether typing on needs a new question.
@@ -588,6 +609,7 @@ pub fn completions(v: &Value) -> (Vec<Completion>, bool) {
                 || i["deprecated"].as_bool().unwrap_or(false),
             label,
             raw: i.clone(),
+            server: "",
         }
     };
     (list.iter().map(read).collect(), more)
@@ -683,6 +705,39 @@ pub fn inlay_hints(v: &Value) -> Vec<InlayHint> {
         })
         // The name of "all the others" says nothing about a value.
         .filter(|h| !h.label.starts_with("..."))
+        .collect()
+}
+
+/// A colour written in the code, and where.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ColorAt {
+    pub pos: Pos,
+    pub rgba: [u8; 4],
+}
+
+pub fn colors(v: &Value) -> Vec<ColorAt> {
+    let list = v.as_array().map(Vec::as_slice).unwrap_or_default();
+    list.iter()
+        .map(|c| ColorAt {
+            pos: Pos::read(&c["range"]["start"]),
+            rgba: ["red", "green", "blue", "alpha"]
+                .map(|k| (c["color"][k].as_f64().unwrap_or(1.0).clamp(0.0, 1.0) * 255.0).round() as u8),
+        })
+        .collect()
+}
+
+/// Names in the whole project, with the text to show for each.
+pub fn symbols(v: &Value) -> Vec<(String, Location)> {
+    let list = v.as_array().map(Vec::as_slice).unwrap_or_default();
+    list.iter()
+        .filter_map(|s| {
+            let l = locations(&s["location"]).pop()?;
+            let name = s["name"].as_str()?;
+            Some(match s["containerName"].as_str().filter(|c| !c.is_empty()) {
+                Some(c) => (format!("{name}  in {c}"), l),
+                None => (name.to_string(), l),
+            })
+        })
         .collect()
 }
 

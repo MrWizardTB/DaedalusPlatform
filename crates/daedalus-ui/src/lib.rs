@@ -19,6 +19,7 @@ pub mod icons;
 pub mod ide;
 pub mod keys;
 pub mod markdown;
+mod picture;
 pub mod run;
 mod shell;
 pub mod theme;

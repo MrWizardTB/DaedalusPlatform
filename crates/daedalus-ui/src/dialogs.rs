@@ -22,7 +22,7 @@ use crate::widgets::{Look, button, check, field, icon_button, row, text};
 use crate::{icons, shell, theme};
 
 /// A window in the middle. `false` when the user left it.
-fn modal(ui: &Ui, id: &str, width: f32, title: &str, add: impl FnOnce(&mut Ui)) -> bool {
+pub fn modal(ui: &Ui, id: &str, width: f32, title: &str, add: impl FnOnce(&mut Ui)) -> bool {
     let p = theme::p();
     let frame = crate::widgets::popup_frame()
         .inner_margin(Margin::same(0))
@@ -69,7 +69,7 @@ fn modal(ui: &Ui, id: &str, width: f32, title: &str, add: impl FnOnce(&mut Ui)) 
     r.inner && !r.should_close()
 }
 
-fn buttons(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+pub fn buttons(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     ui.add_space(6.0);
     ui.with_layout(Layout::right_to_left(egui::Align::Center).with_main_wrap(false), |ui| {
         ui.set_height(30.0);
@@ -77,12 +77,12 @@ fn buttons(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     });
 }
 
-fn entered(ui: &Ui) -> bool {
+pub fn entered(ui: &Ui) -> bool {
     ui.input(|i| i.key_pressed(Key::Enter))
 }
 
 /// Gives a field the keyboard the first time it is shown.
-fn focus_once(ui: &Ui, id: Id, first: &mut bool) {
+pub fn focus_once(ui: &Ui, id: Id, first: &mut bool) {
     if !*first {
         return;
     }
@@ -96,11 +96,11 @@ fn focus_once(ui: &Ui, id: Id, first: &mut bool) {
     }
 }
 
-fn name_label(ui: &mut Ui, s: &str) {
+pub fn name_label(ui: &mut Ui, s: &str) {
     ui.label(RichText::new(s).color(theme::p().dim));
 }
 
-fn error(ui: &mut Ui, s: &str) {
+pub fn error(ui: &mut Ui, s: &str) {
     if !s.is_empty() {
         ui.add(egui::Label::new(RichText::new(s).color(theme::p().red)).wrap());
     }
@@ -194,6 +194,97 @@ impl Dialog for Confirm {
     }
 }
 
+/// The saved versions of a file.
+pub struct History {
+    path: PathBuf,
+    list: Vec<(std::time::SystemTime, PathBuf)>,
+}
+
+impl History {
+    pub fn new(ide: &Ide, path: &Path) -> Self {
+        Self {
+            path: path.into(),
+            list: daedalus_platform::history::versions(&ide.env.data, path),
+        }
+    }
+}
+
+impl Dialog for History {
+    fn show(&mut self, ui: &mut Ui, ide: &mut Ide) -> bool {
+        let mut chosen = None;
+        let name = self.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let title = format!("Local History of {name}");
+        let keep = modal(ui, "history", 460.0, &title, |ui| {
+            let p = theme::p();
+            if self.list.is_empty() {
+                ui.label(RichText::new("No versions yet. Each save of the file is kept here.").color(p.dim));
+                return;
+            }
+            ui.label(
+                RichText::new("Compare a version with the file. In the comparison you can take it back.").color(p.dim),
+            );
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ScrollArea::vertical()
+                .max_height(340.0)
+                .min_scrolled_height(340.0)
+                .show(ui, |ui| {
+                    for (i, (at, _)) in self.list.iter().enumerate() {
+                        let time = at
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map_or(0, |d| d.as_secs() as i64);
+                        let words = daedalus_platform::git::ago(time);
+                        let (r, resp) = row(ui, 30.0, false, &words);
+                        icons::mono(ui.painter(), "clock", pos2(r.left() + 20.0, r.center().y), 15.0, p.dim);
+                        let words = if i == 0 { format!("{words}  (newest)") } else { words };
+                        ui.painter().text(
+                            pos2(r.left() + 36.0, r.center().y),
+                            Align2::LEFT_CENTER,
+                            words,
+                            theme::ui(13.0),
+                            p.text,
+                        );
+                        if resp.clicked() {
+                            chosen = Some(i);
+                        }
+                    }
+                });
+        });
+        let Some((at, file)) = chosen.and_then(|i| self.list.get(i)) else {
+            return keep;
+        };
+        let now = ide.editor_of(&self.path).map(|e| e.buffer.rope().to_string());
+        if let (Ok(old), Some(now)) = (project::read_text(file), now) {
+            let time = at
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs() as i64);
+            let when = daedalus_platform::git::ago(time);
+            ide.show_diff(
+                &format!("{name} ({when})"),
+                &self.path,
+                &old,
+                &now,
+                &when,
+                "Your version",
+            );
+            let path = self.path.clone();
+            let back = std::rc::Rc::new(move |ide: &mut Ide| {
+                let syntaxes = ide.syntaxes.clone();
+                ide.open(&path);
+                if let Some(e) = ide.editor_of(&path) {
+                    e.set_text(&old, &syntaxes);
+                }
+            });
+            ide.note_with(
+                crate::ide::Tone::Info,
+                &format!("{name}, {when}"),
+                "Undo brings your version back again.",
+                vec![("Take this version".into(), back)],
+            );
+        }
+        false
+    }
+}
+
 /// Asks once per project before anything of it may run.
 pub struct Trust;
 
@@ -249,7 +340,7 @@ impl Dialog for About {
             });
             ui.add(egui::Label::new(ide.about).wrap());
             ui.label(RichText::new(format!("Settings: {}", ide.env.short(&ide.env.config))).color(p.dim));
-            ui.label(RichText::new("MIT or Apache 2.0. Fonts: Albert Sans and JetBrains Mono (OFL).").color(p.dim));
+            ui.label(RichText::new("Free to use. Fonts: Albert Sans and JetBrains Mono (OFL).").color(p.dim));
         })
     }
 }
@@ -530,21 +621,24 @@ impl Dialog for NewProject {
             ui.horizontal_top(|ui| {
                 ui.vertical(|ui| {
                     ui.set_width(250.0);
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    for (i, t) in ide.registry.templates.iter().enumerate() {
-                        let (r, resp) = row(ui, 34.0, i == self.template, t.name);
-                        icons::color(ui.painter(), t.icon, pos2(r.left() + 24.0, r.center().y), 18.0, p.dim);
-                        ui.painter().text(
-                            pos2(r.left() + 42.0, r.center().y),
-                            Align2::LEFT_CENTER,
-                            t.name,
-                            theme::ui(13.0),
-                            p.text,
-                        );
-                        if resp.clicked() {
-                            self.template = i;
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    let list = ScrollArea::vertical().id_salt("starters").max_height(460.0);
+                    list.show(ui, |ui| {
+                        for (i, t) in ide.registry.templates.iter().enumerate() {
+                            let (r, resp) = row(ui, 32.0, i == self.template, t.name);
+                            icons::color(ui.painter(), t.icon, pos2(r.left() + 24.0, r.center().y), 18.0, p.dim);
+                            ui.painter().text(
+                                pos2(r.left() + 42.0, r.center().y),
+                                Align2::LEFT_CENTER,
+                                t.name,
+                                theme::ui(13.0),
+                                p.text,
+                            );
+                            if resp.clicked() {
+                                self.template = i;
+                            }
                         }
-                    }
+                    });
                 });
                 ui.add_space(12.0);
                 ui.vertical(|ui| {
@@ -1401,6 +1495,11 @@ fn editor(ui: &mut Ui, ide: &mut Ide) {
     check(ui, &mut s.line_numbers, "Line numbers");
     check(ui, &mut s.indent_guides, "Lines that show the indentation");
     check(ui, &mut s.inlay_hints, "Types and parameter names in the code");
+    check(
+        ui,
+        &mut s.line_authors,
+        "Who wrote the line of the caret, and when (Git)",
+    );
     ui.add_space(8.0);
     name_label(ui, "When a file is saved");
     check(ui, &mut s.format_on_save, "Reformat it");

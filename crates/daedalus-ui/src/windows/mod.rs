@@ -5,6 +5,7 @@ mod commit;
 mod notes;
 mod project;
 mod running;
+mod todo;
 
 use crate::ext::ToolWindow;
 
@@ -20,6 +21,8 @@ pub fn all() -> Vec<Box<dyn ToolWindow>> {
         Box::new(running::Terminal),
         Box::new(code::Problems),
         Box::new(code::Find),
+        Box::<todo::Todo>::default(),
+        Box::new(todo::Preview),
         Box::<commit::Log>::default(),
         Box::new(notes::Notes),
     ]

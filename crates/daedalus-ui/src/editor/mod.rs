@@ -43,6 +43,10 @@ pub struct Completing {
     pub shown: Vec<usize>,
     pub at: usize,
     pub incomplete: bool,
+    /// Answers to an older question are not mixed in.
+    pub round: u64,
+    /// Only words of the file, because no server had an answer.
+    pub guessed: bool,
     /// Documentation of the chosen item, by its label.
     pub docs: Option<(String, String)>,
 }
@@ -85,6 +89,10 @@ pub struct Editor {
     pub problems: BTreeMap<&'static str, Vec<Diagnostic>>,
     pub hints: Vec<InlayHint>,
     pub hints_for: Option<(u64, usize)>,
+    pub colors: Vec<lsp::ColorAt>,
+    pub colors_for: Option<u64>,
+    /// Who wrote each line of the last commit; the outer `None` means not read.
+    pub blame: Option<Option<Vec<git::Blame>>>,
     pub find: Find,
     pub completing: Option<Completing>,
     pub signature: Option<Signature>,
@@ -178,6 +186,9 @@ impl Editor {
             problems: BTreeMap::new(),
             hints: Vec::new(),
             hints_for: None,
+            colors: Vec::new(),
+            colors_for: None,
+            blame: None,
             find: Find::default(),
             completing: None,
             signature: None,
@@ -200,6 +211,7 @@ impl Editor {
         self.rules = rules(&text, self.language.as_ref());
         self.syntax = self.language.as_ref().and_then(|l| syntaxes.parse(l.id, &self.buffer));
         self.head = None;
+        self.blame = None;
         self.tokens = None;
         self.structure_version = None;
         self.problems.clear();
@@ -265,6 +277,9 @@ impl Editor {
             for h in &mut self.hints {
                 shift(&mut h.pos.line);
             }
+            for c in &mut self.colors {
+                shift(&mut c.pos.line);
+            }
             self.folded = self
                 .folded
                 .iter()
@@ -286,6 +301,7 @@ impl Editor {
         // Hints on the edited line would jump about.
         let line = self.line();
         self.hints.retain(|h| h.pos.line != line);
+        self.colors.retain(|c| c.pos.line != line);
         self.changed_at = Instant::now();
         self.fixes = None;
         self.hover = Hover::default();
@@ -515,6 +531,12 @@ impl Editor {
             self.folded.clear();
         }
         self.reveal = true;
+    }
+
+    /// Who wrote the caret's line, if the last commit has it.
+    pub fn author(&self) -> Option<&git::Blame> {
+        let old = git::old_line(&self.hunks, self.line())?;
+        self.blame.as_ref()?.as_ref()?.get(old)
     }
 
     /// The change around a line, with the text it replaced.

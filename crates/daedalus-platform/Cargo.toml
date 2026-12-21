@@ -3,7 +3,7 @@ name = "daedalus-platform"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
+license-file.workspace = true
 description = "The Daedalus Platform without its windows: languages, projects, processes, Git, language servers, search"
 
 [dependencies]

@@ -6,6 +6,15 @@ use egui::{Frame, Margin, Ui};
 use crate::theme;
 
 pub fn show(ui: &mut Ui, text: &str) {
+    write(ui, text, false);
+}
+
+/// With headings of different sizes, as on a page.
+pub fn page(ui: &mut Ui, text: &str) {
+    write(ui, text, true);
+}
+
+fn write(ui: &mut Ui, text: &str, page: bool) {
     let p = theme::p();
     let mut code: Option<Vec<&str>> = None;
     let mut para = String::new();
@@ -28,7 +37,16 @@ pub fn show(ui: &mut Ui, text: &str) {
             ui.separator();
         } else if let Some(h) = l.strip_prefix('#') {
             flush(ui, &mut para);
-            ui.label(egui::RichText::new(h.trim_start_matches('#').trim()).font(theme::semibold(14.0)));
+            let size = match h.len() - h.trim_start_matches('#').len() {
+                0 if page => 24.0,
+                1 if page => 19.0,
+                2 if page => 16.0,
+                _ => 14.0,
+            };
+            if page {
+                ui.add_space(6.0);
+            }
+            ui.label(egui::RichText::new(h.trim_start_matches('#').trim()).font(theme::semibold(size)));
         } else {
             let item = l.trim_start().strip_prefix("- ").or(l.trim_start().strip_prefix("* "));
             if let Some(i) = item {

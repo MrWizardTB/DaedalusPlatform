@@ -632,6 +632,7 @@ fn editors(ui: &mut Ui, ide: &mut Ide, rect: Rect) {
     widgets::area(ui, ("tab", id), body, |ui| match &mut content {
         Content::Editor(e) => editor::show(ui, e, ide, body),
         Content::Diff(d) => diff::show(ui, d, ide, body),
+        Content::Picture(p) => p.show(ui, body),
         Content::Message(m) => widgets::empty(ui, m, ""),
         Content::Away => {}
     });

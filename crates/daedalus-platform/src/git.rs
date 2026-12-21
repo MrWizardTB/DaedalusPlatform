@@ -303,6 +303,81 @@ pub fn run(env: &Env, root: &Path, args: &[&str]) -> Result<String, String> {
     process::output(env, &l, root, Duration::from_secs(600)).map_err(|e| e.trim().to_string())
 }
 
+/// Who wrote a line last.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Blame {
+    pub id: String,
+    pub author: String,
+    pub time: i64,
+    pub summary: String,
+}
+
+/// The author of every line of the file, as it is in the last commit.
+pub fn blame(env: &Env, path: &Path) -> Option<Vec<Blame>> {
+    let dir = path.parent()?;
+    let name = path.file_name()?.to_string_lossy();
+    let out = run(env, dir, &["blame", "--porcelain", "HEAD", "--", &name]).ok()?;
+    Some(read_blame(&out))
+}
+
+fn read_blame(out: &str) -> Vec<Blame> {
+    let mut known: BTreeMap<String, Blame> = BTreeMap::new();
+    let mut lines = Vec::new();
+    let mut now = Blame::default();
+    for l in out.lines() {
+        if l.starts_with('\t') {
+            known.insert(now.id.clone(), now.clone());
+            lines.push(now.clone());
+        } else if let Some(t) = l.strip_prefix("author ") {
+            now.author = t.into();
+        } else if let Some(t) = l.strip_prefix("author-time ") {
+            now.time = t.parse().unwrap_or(0);
+        } else if let Some(t) = l.strip_prefix("summary ") {
+            now.summary = t.into();
+        } else if let Some(id) = l.split(' ').next()
+            && id.len() >= 40
+            && id.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            now = known.get(id).cloned().unwrap_or_else(|| Blame {
+                id: id.into(),
+                ..Blame::default()
+            });
+        }
+    }
+    lines
+}
+
+/// "3 days ago"
+pub fn ago(time: i64) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    let s = (now - time).max(0);
+    let say = |n: i64, what: &str| format!("{n} {what}{} ago", if n == 1 { "" } else { "s" });
+    match s {
+        0..60 => "just now".into(),
+        60..3600 => say(s / 60, "minute"),
+        3600..86_400 => say(s / 3600, "hour"),
+        86_400..2_592_000 => say(s / 86_400, "day"),
+        2_592_000..31_536_000 => say(s / 2_592_000, "month"),
+        _ => say(s / 31_536_000, "year"),
+    }
+}
+
+/// The line of the last commit that stands at `line` now; `None` if new.
+pub fn old_line(hunks: &[Hunk], line: usize) -> Option<usize> {
+    let mut by = 0isize;
+    for h in hunks {
+        if h.new.contains(&line) {
+            return None;
+        }
+        if h.new.end <= line && h.new.start <= line {
+            by += h.old.len() as isize - h.new.len() as isize;
+        }
+    }
+    usize::try_from(line as isize + by).ok()
+}
+
 /// Commits exactly these files, whatever else is staged.
 pub fn commit(env: &Env, repo: &RepoState, files: &[PathBuf], message: &str, amend: bool) -> Result<String, String> {
     let rel: Vec<String> = files
@@ -332,6 +407,24 @@ pub fn commit(env: &Env, repo: &RepoState, files: &[PathBuf], message: &str, ame
 mod tests {
     use super::*;
     use crate::project::test_dir;
+
+    #[test]
+    fn lines_know_their_author() {
+        let a = "a".repeat(40);
+        let b = "b".repeat(40);
+        let out = format!(
+            "{a} 1 1 1\nauthor Kim\nauthor-time 60\nsummary First\nfilename x\n\tone\n{b} 2 2 1\nauthor Lo\nauthor-time 70\nsummary Two\nfilename x\n\ttwo\n{a} 2 3\n\tthree\n"
+        );
+        let l = read_blame(&out);
+        assert_eq!(
+            l.iter().map(|b| b.author.as_str()).collect::<Vec<_>>(),
+            ["Kim", "Lo", "Kim"]
+        );
+        assert_eq!(l[2].summary, "First");
+        // Lines after a new one and after a removed one find their old place.
+        let h = hunks("a\nb\nc\nd\n", "a\nX\nb\nd\n");
+        assert_eq!([0, 1, 2, 3].map(|l| old_line(&h, l)), [Some(0), None, Some(1), Some(3)]);
+    }
 
     fn repo(name: &str) -> (Env, PathBuf) {
         let d = test_dir(name);

@@ -282,7 +282,7 @@ impl ToolWindow for Problems {
     }
 }
 
-fn head(ui: &mut Ui, ide: &Ide, path: &Path, root: &Path, n: usize) -> bool {
+pub fn head(ui: &mut Ui, ide: &Ide, path: &Path, root: &Path, n: usize) -> bool {
     let p = theme::p();
     let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let (r, resp) = row(ui, 27.0, false, &name);

@@ -129,6 +129,8 @@ impl App {
                 actions: x.actions,
                 windows: infos,
                 corners: x.corners,
+                completers: x.completers,
+                previews: x.previews,
                 settings_pages: x.settings,
                 plugins,
             },

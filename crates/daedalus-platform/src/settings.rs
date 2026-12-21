@@ -29,6 +29,8 @@ pub struct Settings {
     pub line_numbers: bool,
     pub indent_guides: bool,
     pub inlay_hints: bool,
+    /// Who wrote the line of the caret, and when.
+    pub line_authors: bool,
     pub format_on_save: bool,
     pub trim_on_save: bool,
     pub final_newline: bool,
@@ -54,6 +56,7 @@ impl Default for Settings {
             line_numbers: true,
             indent_guides: true,
             inlay_hints: true,
+            line_authors: true,
             format_on_save: false,
             trim_on_save: false,
             final_newline: true,
