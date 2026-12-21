@@ -694,6 +694,7 @@ impl Dialog for RunConfigs {
                     });
                     ScrollArea::vertical()
                         .max_height(330.0)
+                        .min_scrolled_height(330.0)
                         .auto_shrink(false)
                         .show(ui, |ui| {
                             ui.spacing_mut().item_spacing.y = 0.0;
@@ -1283,6 +1284,7 @@ impl Dialog for Settings {
                     ScrollArea::vertical()
                         .id_salt(self.page)
                         .max_height(480.0)
+                        .min_scrolled_height(480.0)
                         .auto_shrink(false)
                         .show(ui, |ui| {
                             ui.set_min_height(470.0);

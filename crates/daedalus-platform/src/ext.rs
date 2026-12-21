@@ -45,6 +45,8 @@ pub struct Language {
     /// The caret goes to a `|` in it.
     /// Gets the file up to the caret, with the character.
     pub on_type: Option<fn(before: &str, typed: char) -> Option<String>>,
+    /// Is a new line after this text one level deeper? Brackets always are.
+    pub opens: Option<fn(line: &str) -> bool>,
     /// Tab after an abbreviation: how many characters it replaces, and the
     /// new text with `|` where the caret goes. Gets the line up to the caret.
     pub expand: Option<Expand>,

@@ -1,9 +1,10 @@
 //! Run configurations, and the programs started from them.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
-use daedalus_platform::ext::{Launch, RunConfig};
+use daedalus_platform::ext::{Debugger, Launch, RunConfig};
 use daedalus_platform::project;
 
 use crate::console::Console;
@@ -142,8 +143,22 @@ pub fn start(ide: &mut Ide, c: RunConfig, debug: bool) {
     if !c.dir.is_empty() {
         launch.dir = project.root.join(&c.dir);
     }
+    begin(ide, c, &launch, debugger);
+}
+
+/// Runs a command of a plugin, with its output in the Run window.
+pub fn start_launch(ide: &mut Ide, c: RunConfig, launch: Launch) {
+    ide.save_all();
+    begin(ide, c, &launch, None);
+}
+
+fn begin(ide: &mut Ide, c: RunConfig, launch: &Launch, debugger: Option<Arc<dyn Debugger>>) {
+    let Some(root) = ide.project.as_ref().map(|p| p.root.clone()) else {
+        return;
+    };
+    let debug = debugger.is_some();
     let id = ide.runs.id();
-    let mut console = Console::start(id, &c.name, &ide.env, &launch, &project.root, &ide.ctx);
+    let mut console = Console::start(id, &c.name, &ide.env, launch, &root, &ide.ctx);
     console.screen.print(&format!("\x1b[2m{}\x1b[0m\n", launch.text()));
     if let Some(d) = debugger {
         crate::debug::begin(ide, &mut console, d);

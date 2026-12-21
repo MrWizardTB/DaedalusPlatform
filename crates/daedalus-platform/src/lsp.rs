@@ -681,6 +681,8 @@ pub fn inlay_hints(v: &Value) -> Vec<InlayHint> {
             before: h["paddingLeft"].as_bool().unwrap_or(false),
             after: h["paddingRight"].as_bool().unwrap_or(false),
         })
+        // The name of "all the others" says nothing about a value.
+        .filter(|h| !h.label.starts_with("..."))
         .collect()
 }
 

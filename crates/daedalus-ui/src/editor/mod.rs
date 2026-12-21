@@ -142,6 +142,7 @@ fn rules(text: &str, language: Option<&Arc<Language>>) -> Rules {
     if let Some(l) = language {
         r.line_comment = l.line_comment.map(str::to_string);
         r.block_comment = l.block_comment.map(|(a, b)| (a.to_string(), b.to_string()));
+        r.opens = l.opens;
         if !l.pairs.is_empty() {
             r.pairs = l.pairs.to_vec();
         }

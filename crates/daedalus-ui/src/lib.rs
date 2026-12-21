@@ -30,3 +30,4 @@ pub use app::launch;
 pub use daedalus_platform as platform;
 pub use eframe;
 pub use egui;
+pub use shell::label as shell_label;

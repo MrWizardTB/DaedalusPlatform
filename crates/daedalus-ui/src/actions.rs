@@ -356,6 +356,16 @@ pub fn all() -> Vec<Action> {
             }
         })
         .when(|i| i.active_path().is_some_and(|p| i.runs.for_file(&p, i).is_some())),
+        a("debug-file", "Debug This File", "Run", "Ctrl+Shift+F9", |i| {
+            let found = i.active_path().and_then(|p| i.runs.for_file(&p, i));
+            if let Some(c) = found {
+                run::start_temporary(i, c, true);
+            }
+        })
+        .when(|i| {
+            let found = i.active_path().and_then(|p| i.runs.for_file(&p, i));
+            found.is_some_and(|c| run::can_debug(i, &c))
+        }),
         a("stop", "Stop", "Run", "Ctrl+F2", |i| {
             if let Some(name) = i.runs.list.get(i.runs.active).map(|r| r.config.name.clone()) {
                 i.runs.stop(&name);

@@ -49,7 +49,10 @@ impl Session {
 
     /// Shows the nearest variables of the chosen frame.
     pub fn open_scope(&mut self) {
-        let near = self.frames.get(self.frame).and_then(|f| f.scopes.first()?.reference.clone());
+        let near = self
+            .frames
+            .get(self.frame)
+            .and_then(|f| f.scopes.first()?.reference.clone());
         if let Some(r) = near.filter(|r| !self.open.contains(r)) {
             self.expand(&r);
         }

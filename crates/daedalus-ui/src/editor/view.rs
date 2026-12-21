@@ -434,7 +434,9 @@ fn line(ui: &Ui, ed: &Editor, l: usize, y: f32, m: &Metrics) -> Line {
     for (i, &c) in cuts.iter().enumerate() {
         while let Some((_, label)) = next_hint.next_if(|h| h.0 == c) {
             placed.push((col, label.chars().count()));
-            job.append(&label, 0.0, TextFormat::simple(theme::mono(m.size * 0.86), p.dim));
+            let mut f = TextFormat::simple(theme::mono(m.size * 0.86), p.dim);
+            f.valign = egui::Align::Center;
+            job.append(&label, 0.0, f);
         }
         let Some(&end) = cuts.get(i + 1) else { break };
         let t = mine
@@ -1035,6 +1037,7 @@ fn hover(
                     }
                     egui::ScrollArea::vertical()
                         .max_height(280.0)
+                        .min_scrolled_height(280.0)
                         .show(ui, |ui| markdown::show(ui, &text));
                 }
             });
@@ -1097,47 +1100,50 @@ fn popups(ui: &mut Ui, ed: &mut Editor, ide: &mut Ide, caret: Pos2, row: f32, cw
                     ui.set_width(width);
                     ui.spacing_mut().item_spacing.y = 0.0;
                     let typed = ed.buffer.slice(c.start..ed.carets.primary().head.max(c.start));
-                    egui::ScrollArea::vertical().max_height(ROW * 11.0).show(ui, |ui| {
-                        for i in 0..c.shown.len() {
-                            let it = &c.items[c.shown[i]];
-                            let (rect, r) = widgets::row(ui, ROW, i == c.at, &it.label);
-                            if i == c.at && !ui.clip_rect().contains_rect(rect) {
-                                r.scroll_to_me(None);
-                            }
-                            let mid = rect.center().y;
-                            icons::color(ui.painter(), it.kind, pos2(rect.left() + 21.0, mid), 16.0, p.dim);
-                            let hits = daedalus_platform::text::search::fuzzy(&typed, &it.label)
-                                .map(|f| f.1)
-                                .unwrap_or_default();
-                            let t = widgets::marked_text(
-                                ui.painter(),
-                                pos2(rect.left() + 36.0, mid),
-                                &it.label,
-                                &hits,
-                                &theme::mono(12.5),
-                                width - 60.0,
-                            );
-                            let room = rect.right() - 14.0 - t.right() - 16.0;
-                            if room > 30.0 {
-                                widgets::text(
+                    egui::ScrollArea::vertical()
+                        .max_height(ROW * 11.0)
+                        .min_scrolled_height(ROW * 11.0)
+                        .show(ui, |ui| {
+                            for i in 0..c.shown.len() {
+                                let it = &c.items[c.shown[i]];
+                                let (rect, r) = widgets::row(ui, ROW, i == c.at, &it.label);
+                                if i == c.at && !ui.clip_rect().contains_rect(rect) {
+                                    r.scroll_to_me(None);
+                                }
+                                let mid = rect.center().y;
+                                icons::color(ui.painter(), it.kind, pos2(rect.left() + 21.0, mid), 16.0, p.dim);
+                                let hits = daedalus_platform::text::search::fuzzy(&typed, &it.label)
+                                    .map(|f| f.1)
+                                    .unwrap_or_default();
+                                let t = widgets::marked_text(
                                     ui.painter(),
-                                    pos2(rect.right() - 14.0, mid),
-                                    Align2::RIGHT_CENTER,
-                                    it.detail.lines().next().unwrap_or_default(),
-                                    theme::ui(12.0),
-                                    p.dim,
-                                    room,
+                                    pos2(rect.left() + 36.0, mid),
+                                    &it.label,
+                                    &hits,
+                                    &theme::mono(12.5),
+                                    width - 60.0,
                                 );
+                                let room = rect.right() - 14.0 - t.right() - 16.0;
+                                if room > 30.0 {
+                                    widgets::text(
+                                        ui.painter(),
+                                        pos2(rect.right() - 14.0, mid),
+                                        Align2::RIGHT_CENTER,
+                                        it.detail.lines().next().unwrap_or_default(),
+                                        theme::ui(12.0),
+                                        p.dim,
+                                        room,
+                                    );
+                                }
+                                if it.deprecated {
+                                    ui.painter().hline(t.x_range(), mid, Stroke::new(1.0, p.dim));
+                                }
+                                if r.clicked() {
+                                    c.at = i;
+                                    accept = true;
+                                }
                             }
-                            if it.deprecated {
-                                ui.painter().hline(t.x_range(), mid, Stroke::new(1.0, p.dim));
-                            }
-                            if r.clicked() {
-                                c.at = i;
-                                accept = true;
-                            }
-                        }
-                    });
+                        });
                 });
         });
         let docs = c.docs.as_ref().map(|d| d.1.clone()).filter(|d| !d.trim().is_empty());
@@ -1151,6 +1157,7 @@ fn popups(ui: &mut Ui, ed: &mut Editor, ide: &mut Ide, caret: Pos2, row: f32, cw
                         ui.set_width(310.0);
                         egui::ScrollArea::vertical()
                             .max_height(260.0)
+                            .min_scrolled_height(260.0)
                             .show(ui, |ui| markdown::show(ui, &d));
                     });
                 });

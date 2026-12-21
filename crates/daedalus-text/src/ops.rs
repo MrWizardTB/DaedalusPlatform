@@ -13,6 +13,8 @@ pub struct Rules {
     pub block_comment: Option<(String, String)>,
     /// Closed on their own when typed.
     pub pairs: Vec<(char, char)>,
+    /// Does a new line after this text go one level deeper? Brackets always do.
+    pub opens: Option<fn(line: &str) -> bool>,
 }
 
 impl Default for Rules {
@@ -21,6 +23,7 @@ impl Default for Rules {
             indent: "    ".into(),
             line_comment: None,
             block_comment: None,
+            opens: None,
             pairs: vec![('(', ')'), ('[', ']'), ('{', '}'), ('"', '"'), ('\'', '\'')],
         }
     }
@@ -284,7 +287,8 @@ pub fn newline(b: &mut Buffer, carets: &mut Carets, rules: &Rules) {
                 && char_at(b, r.end + 1) == Some('/')
                 && !text.chars().take(col).collect::<String>().ends_with("/>");
             let mut out = format!("\n{lead}");
-            if opens || tags {
+            let before: String = text.chars().take(col).collect();
+            if opens || tags || rules.opens.is_some_and(|f| f(before.trim_end())) {
                 out.push_str(&rules.indent);
             }
             let caret = out.chars().count();

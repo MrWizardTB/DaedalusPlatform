@@ -280,6 +280,7 @@ fn main_menu(ui: &mut Ui, ide: &mut Ide) {
         }
     }
     ui.spacing_mut().item_spacing.y = 0.0;
+    ui.set_max_width(210.0);
     for top in tops {
         let mine: Vec<_> = list.iter().filter(|a| a.menu.split('/').next() == Some(top)).collect();
         if mine.is_empty() {
@@ -394,54 +395,60 @@ fn git_menu(ui: &mut Ui, ide: &mut Ide) {
         action_item(ui, ide, id);
     }
     let Some(g) = ide.git.clone() else { return };
-    egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
-        for remote in [false, true] {
-            // What is here already need not be listed twice.
-            let list: Vec<_> = g
-                .branches
-                .iter()
-                .filter(|b| b.1 == remote)
-                .filter(|b| {
-                    !remote
-                        || !g
-                            .branches
-                            .iter()
-                            .any(|o| !o.1 && b.0.split_once('/').is_some_and(|x| x.1 == o.0))
-                })
-                .take(60)
-                .collect();
-            if list.is_empty() {
-                continue;
-            }
-            widgets::menu_line(ui);
-            label(ui, if remote { "On the Server" } else { "Branches" });
-            for (name, _) in list {
-                let here = *name == g.branch;
-                if widgets::menu_item(ui, if here { "check" } else { "branch" }, name, "", !here).clicked() {
-                    let short = name.split_once('/').map_or(name.as_str(), |x| x.1);
-                    let to = if remote { short } else { name };
-                    ide.git_run(&["switch", to], &format!("Now on {to}"));
-                    ui.close();
+    egui::ScrollArea::vertical()
+        .max_height(360.0)
+        .min_scrolled_height(360.0)
+        .show(ui, |ui| {
+            for remote in [false, true] {
+                // What is here already need not be listed twice.
+                let list: Vec<_> = g
+                    .branches
+                    .iter()
+                    .filter(|b| b.1 == remote)
+                    .filter(|b| {
+                        !remote
+                            || !g
+                                .branches
+                                .iter()
+                                .any(|o| !o.1 && b.0.split_once('/').is_some_and(|x| x.1 == o.0))
+                    })
+                    .take(60)
+                    .collect();
+                if list.is_empty() {
+                    continue;
+                }
+                widgets::menu_line(ui);
+                label(ui, if remote { "On the Server" } else { "Branches" });
+                for (name, _) in list {
+                    let here = *name == g.branch;
+                    if widgets::menu_item(ui, if here { "check" } else { "branch" }, name, "", !here).clicked() {
+                        let short = name.split_once('/').map_or(name.as_str(), |x| x.1);
+                        let to = if remote { short } else { name };
+                        ide.git_run(&["switch", to], &format!("Now on {to}"));
+                        ui.close();
+                    }
                 }
             }
-        }
-    });
+        });
 }
 
 fn runs_menu(ui: &mut Ui, ide: &mut Ide) {
     ui.spacing_mut().item_spacing.y = 0.0;
     let configs = ide.runs.configs.clone();
-    egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
-        for c in &configs {
-            let icon = ide.registry.run_type(&c.kind).map_or("", |t| t.icon());
-            let state = if ide.runs.is_running(&c.name) { "running" } else { "" };
-            if widgets::menu_item(ui, icon, &c.name, state, true).clicked() {
-                ide.runs.selected.clone_from(&c.name);
-                ide.remember();
-                ui.close();
+    egui::ScrollArea::vertical()
+        .max_height(420.0)
+        .min_scrolled_height(420.0)
+        .show(ui, |ui| {
+            for c in &configs {
+                let icon = ide.registry.run_type(&c.kind).map_or("", |t| t.icon());
+                let state = if ide.runs.is_running(&c.name) { "running" } else { "" };
+                if widgets::menu_item(ui, icon, &c.name, state, true).clicked() {
+                    ide.runs.selected.clone_from(&c.name);
+                    ide.remember();
+                    ui.close();
+                }
             }
-        }
-    });
+        });
     if configs.is_empty() {
         label(ui, "Nothing to run was found yet");
     }

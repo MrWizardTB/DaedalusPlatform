@@ -126,15 +126,12 @@ pub struct DoubleShift {
 impl DoubleShift {
     pub fn see(&mut self, events: &[Event], now: Modifiers, time: f64) -> bool {
         let other = events.iter().any(|e| {
-            matches!(
-                e,
-                Event::Key { pressed: true, .. }
-                    | Event::Text(_)
-                    | Event::PointerButton { .. }
-                    | Event::Copy
-                    | Event::Cut
-                    | Event::Paste(_)
-            )
+            // The Shift key itself is a key press too.
+            matches!(e, Event::Key { key, pressed: true, .. } if !matches!(key, Key::ShiftLeft | Key::ShiftRight))
+                || matches!(
+                    e,
+                    Event::Text(_) | Event::PointerButton { .. } | Event::Copy | Event::Cut | Event::Paste(_)
+                )
         }) || now.ctrl
             || now.alt
             || now.command;
@@ -185,7 +182,14 @@ mod tests {
         let (up, down) = (Modifiers::NONE, Modifiers::SHIFT);
         let mut d = DoubleShift::default();
         let mut go = |m, t, e: &[Event]| d.see(e, m, t);
-        assert!(!go(down, 0.0, &[]) && !go(up, 0.1, &[]) && !go(down, 0.2, &[]));
+        let key = Event::Key {
+            key: Key::ShiftLeft,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: down,
+        };
+        assert!(!go(down, 0.0, &[key]) && !go(up, 0.1, &[]) && !go(down, 0.2, &[]));
         assert!(go(up, 0.3, &[]));
         assert!(!go(down, 1.0, &[]));
         go(down, 1.1, &[Event::Text("A".into())]);
