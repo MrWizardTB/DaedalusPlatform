@@ -1,0 +1,1077 @@
+//! The frame of an open project: toolbar, stripes, tool windows, tabs and
+//! status bar.
+
+use std::path::Path;
+use std::time::Duration;
+
+use daedalus_platform::project;
+use egui::{Align2, Color32, CursorIcon, Painter, Popup, Rect, Response, Sense, Stroke, Ui, pos2, vec2};
+
+use crate::ext::{Side, ToolWindow};
+use crate::ide::{Content, Ide, Tone};
+use crate::{brand, code, diff, editor, icons, run, theme, widgets};
+
+const BAR: f32 = 42.0;
+const STRIPE: f32 = 42.0;
+const STATUS: f32 = 27.0;
+pub const HEAD: f32 = 38.0;
+
+pub fn show(ui: &mut Ui, ide: &mut Ide, windows: &mut [Box<dyn ToolWindow>], screen: Rect) {
+    let p = theme::p();
+    ui.painter().rect_filled(screen, 0.0, p.panel);
+    let line = Stroke::new(1.0, p.line);
+    let bar = Rect::from_min_max(screen.min, pos2(screen.right(), screen.top() + BAR));
+    let status = Rect::from_min_max(pos2(screen.left(), screen.bottom() - STATUS), screen.max);
+    let mid = Rect::from_min_max(bar.left_bottom(), status.right_top());
+    widgets::area(ui, "toolbar", bar, |ui| toolbar(ui, ide, bar));
+    widgets::area(ui, "status", status, |ui| status_bar(ui, ide, status));
+    ui.painter().hline(screen.x_range(), bar.bottom() - 0.5, line);
+    ui.painter().hline(screen.x_range(), status.top() + 0.5, line);
+
+    let left = Rect::from_min_max(mid.min, pos2(mid.left() + STRIPE, mid.bottom()));
+    let right = Rect::from_min_max(pos2(mid.right() - STRIPE, mid.top()), mid.max);
+    widgets::area(ui, "left stripe", left, |ui| stripe(ui, ide, windows, left, true));
+    widgets::area(ui, "right stripe", right, |ui| stripe(ui, ide, windows, right, false));
+    ui.painter().vline(left.right() + 0.5, mid.y_range(), line);
+    ui.painter().vline(right.left() - 0.5, mid.y_range(), line);
+
+    let mut work = Rect::from_min_max(
+        pos2(left.right() + 1.0, mid.top()),
+        pos2(right.left() - 1.0, mid.bottom()),
+    );
+    if !ide.layout.bottom.is_empty() {
+        let most = work.height() - 160.0;
+        let h = ide.layout.bottom_size.clamp(90.0, most.max(90.0));
+        let r = Rect::from_min_max(pos2(work.left(), work.bottom() - h), work.max);
+        work.max.y = r.top() - 1.0;
+        let id = ide.layout.bottom;
+        tool_window(ui, ide, windows, id, r);
+        let s = Rect::from_min_max(pos2(r.left(), work.bottom()), pos2(r.right(), r.top()));
+        ui.painter().rect_filled(s, 0.0, p.line);
+        widgets::splitter(ui, "bottom", s, false, false, &mut ide.layout.bottom_size, 90.0..=most);
+    }
+    if !ide.layout.left.is_empty() {
+        let most = (work.width() - 300.0).max(180.0);
+        let w = ide.layout.left_size.clamp(180.0, most);
+        let r = Rect::from_min_max(work.min, pos2(work.left() + w, work.bottom()));
+        work.min.x = r.right() + 1.0;
+        let id = ide.layout.left;
+        tool_window(ui, ide, windows, id, r);
+        let s = Rect::from_min_max(r.right_top(), pos2(work.left(), r.bottom()));
+        ui.painter().rect_filled(s, 0.0, p.line);
+        widgets::splitter(ui, "left", s, true, true, &mut ide.layout.left_size, 180.0..=most);
+    }
+    if !ide.layout.right.is_empty() {
+        let most = (work.width() - 260.0).max(200.0);
+        let w = ide.layout.right_size.clamp(200.0, most);
+        let r = Rect::from_min_max(pos2(work.right() - w, work.top()), work.max);
+        work.max.x = r.left() - 1.0;
+        let id = ide.layout.right;
+        tool_window(ui, ide, windows, id, r);
+        let s = Rect::from_min_max(work.right_top(), r.left_bottom());
+        ui.painter().rect_filled(s, 0.0, p.line);
+        widgets::splitter(ui, "right", s, true, false, &mut ide.layout.right_size, 200.0..=most);
+    }
+    widgets::area(ui, "work", work, |ui| editors(ui, ide, work));
+    files_dropped(ui, ide);
+}
+
+/// Letters on a colour that always is the same for the same name.
+pub fn badge(p: &Painter, rect: Rect, name: &str) {
+    const COLORS: [u32; 7] = [0xd9774b, 0x5b7bff, 0x3f9b6c, 0xb0619a, 0xb08a2e, 0x3a93a8, 0xc2575c];
+    let n = name
+        .bytes()
+        .fold(7usize, |a, b| a.wrapping_mul(31).wrapping_add(b as usize));
+    let c = COLORS[n % COLORS.len()];
+    let [_, r, g, b] = c.to_be_bytes();
+    p.rect_filled(rect, 5.0, Color32::from_rgb(r, g, b));
+    let size = rect.height() * 0.5;
+    p.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        project::initials(name),
+        theme::semibold(size),
+        Color32::WHITE,
+    );
+}
+
+// ---- toolbar ----------------------------------------------------------------
+
+/// Words with an arrow that open a menu.
+fn drop_button(ui: &mut Ui, icon: impl FnOnce(&Painter, Rect), label: &str, strong: bool, most: f32) -> Response {
+    let p = theme::p();
+    let font = if strong { theme::medium(13.5) } else { theme::ui(13.0) };
+    let mut job = egui::text::LayoutJob::simple_singleline(label.into(), font, p.text);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(most);
+    let g = ui.painter().layout_job(job);
+    let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + 62.0, 30.0), Sense::click());
+    if resp.hovered() || Popup::is_id_open(ui.ctx(), Popup::default_response_id(&resp)) {
+        ui.painter().rect_filled(r, 6.0, p.hover);
+    }
+    if resp.has_focus() {
+        ui.painter()
+            .rect_stroke(r, 6.0, Stroke::new(1.5, p.accent), egui::StrokeKind::Inside);
+    }
+    icon(
+        ui.painter(),
+        Rect::from_center_size(pos2(r.left() + 18.0, r.center().y), vec2(20.0, 20.0)),
+    );
+    ui.painter().galley(
+        pos2(r.left() + 35.0, r.center().y - g.size().y / 2.0),
+        g.clone(),
+        p.text,
+    );
+    icons::mono(
+        ui.painter(),
+        "chevron-down",
+        pos2(r.left() + 35.0 + g.size().x + 13.0, r.center().y),
+        12.0,
+        p.dim,
+    );
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    resp
+}
+
+fn toolbar(ui: &mut Ui, ide: &mut Ide, bar: Rect) {
+    let p = theme::p();
+    let narrow = bar.width() < 1000.0;
+    let mark = Rect::from_center_size(pos2(bar.left() + 22.0, bar.center().y), vec2(20.0, 20.0));
+    icons::draw(ui.painter(), "tile small", ide.tile_small, mark, None);
+    let lead = Rect::from_min_max(
+        bar.min + vec2(44.0, 6.0),
+        pos2(bar.center().x + if narrow { 60.0 } else { 160.0 }, bar.bottom() - 6.0),
+    );
+    widgets::area(ui, "lead", lead, |ui| {
+        ui.horizontal_centered(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let r = widgets::icon_button_sized(ui, "menu", "Main menu", false, 30.0, Some(p.dim));
+            Popup::menu(&r)
+                .frame(widgets::popup_frame())
+                .show(|ui| main_menu(ui, ide));
+            let Some(project) = ide.project.clone() else { return };
+            let name = project.name.clone();
+            let r = drop_button(ui, |p, r| badge(p, r, &name), &project.name, true, 200.0);
+            Popup::menu(&r)
+                .frame(widgets::popup_frame())
+                .show(|ui| projects_menu(ui, ide));
+            if let Some(g) = &ide.git {
+                let mut label = g.branch.clone();
+                if g.ahead > 0 {
+                    label.push_str(&format!(" ↑{}", g.ahead));
+                }
+                if g.behind > 0 {
+                    label.push_str(&format!(" ↓{}", g.behind));
+                }
+                let r = drop_button(
+                    ui,
+                    |q, r| icons::mono(q, "branch", r.center(), 16.0, p.dim),
+                    &label,
+                    true,
+                    180.0,
+                );
+                Popup::menu(&r)
+                    .frame(widgets::popup_frame())
+                    .show(|ui| git_menu(ui, ide));
+            }
+        });
+    });
+    let tail = Rect::from_min_max(pos2(lead.right(), bar.top() + 6.0), bar.max - vec2(8.0, 6.0));
+    widgets::area(ui, "tail", tail, |ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let tip = |ide: &Ide, name: &str, id: &str| format!("{name}  {}", ide.keys_of(id));
+            if widgets::icon_button_sized(
+                ui,
+                "settings",
+                &tip(ide, "Settings", "settings"),
+                false,
+                30.0,
+                Some(p.dim),
+            )
+            .clicked()
+            {
+                ide.run_action("settings");
+            }
+            if widgets::icon_button_sized(ui, "search", "Search Everywhere  Shift Shift", false, 30.0, Some(p.dim))
+                .clicked()
+            {
+                ide.run_action("search");
+            }
+            ui.add_space(3.0);
+            let (l, _) = ui.allocate_exact_size(vec2(9.0, 18.0), Sense::hover());
+            ui.painter().vline(l.center().x, l.y_range(), Stroke::new(1.0, p.edge));
+            ui.add_space(3.0);
+            let r = widgets::icon_button_sized(ui, "more", "More", false, 30.0, Some(p.dim));
+            Popup::menu(&r).frame(widgets::popup_frame()).show(|ui| {
+                for id in ["run-file", "stop", "edit-runs"] {
+                    action_item(ui, ide, id);
+                }
+            });
+            let current = ide.runs.current().cloned();
+            let running = current.as_ref().is_some_and(|c| ide.runs.is_running(&c.name));
+            if ide.registry.run_types.iter().any(|t| t.debugs()) {
+                let on = current.as_ref().is_some_and(|c| run::can_debug(ide, c));
+                ui.add_enabled_ui(on, |ui| {
+                    if widgets::icon_button_sized(ui, "bug", &tip(ide, "Debug", "debug"), false, 30.0, Some(p.green))
+                        .clicked()
+                    {
+                        ide.run_action("debug");
+                    }
+                });
+            }
+            if running
+                && widgets::icon_button_sized(ui, "stop-square", &tip(ide, "Stop", "stop"), false, 30.0, Some(p.red))
+                    .clicked()
+                && let Some(c) = &current
+            {
+                ide.runs.stop(&c.name);
+            }
+            let icon = if running { "rerun" } else { "play" };
+            let name = if running { "Run Again" } else { "Run" };
+            ui.add_enabled_ui(current.is_some(), |ui| {
+                if widgets::icon_button_sized(ui, icon, &tip(ide, name, "run"), false, 30.0, Some(p.green)).clicked() {
+                    ide.run_action("run");
+                }
+            });
+            let kind = current
+                .as_ref()
+                .and_then(|c| ide.registry.run_type(&c.kind))
+                .map_or("package", |t| t.icon());
+            let label = current
+                .as_ref()
+                .map_or("Add Configuration…", |c| c.name.as_str())
+                .to_string();
+            let r = drop_button(
+                ui,
+                |q, r| icons::color(q, kind, r.center(), 16.0, p.dim),
+                &label,
+                true,
+                if narrow { 110.0 } else { 220.0 },
+            );
+            Popup::menu(&r)
+                .frame(widgets::popup_frame())
+                .show(|ui| runs_menu(ui, ide));
+        });
+    });
+}
+
+/// An action as a line in a menu.
+pub fn action_item(ui: &mut Ui, ide: &mut Ide, id: &str) {
+    let Some(a) = ide.actions.iter().find(|a| a.id == id).cloned() else {
+        return;
+    };
+    let on = (a.enabled)(ide);
+    let keys = ide.keys_of(id);
+    if widgets::menu_item(ui, a.icon, a.name.trim_start_matches('-'), &keys, on).clicked() {
+        (a.run)(ide);
+        ui.close();
+    }
+}
+
+fn main_menu(ui: &mut Ui, ide: &mut Ide) {
+    let list = ide.actions.clone();
+    let mut tops: Vec<&str> = vec![
+        "File", "Edit", "View", "Navigate", "Code", "Run", "Git", "Tools", "Help",
+    ];
+    for a in list.iter() {
+        let top = a.menu.split('/').next().unwrap_or_default();
+        if !top.is_empty() && !tops.contains(&top) {
+            tops.insert(tops.len() - 1, top);
+        }
+    }
+    ui.spacing_mut().item_spacing.y = 0.0;
+    for top in tops {
+        let mine: Vec<_> = list.iter().filter(|a| a.menu.split('/').next() == Some(top)).collect();
+        if mine.is_empty() {
+            continue;
+        }
+        sub_menu(ui, top, |ui| {
+            for (i, a) in mine.iter().filter(|a| !a.menu.contains('/')).enumerate() {
+                if i > 0 && a.name.starts_with('-') {
+                    widgets::menu_line(ui);
+                }
+                action_item(ui, ide, &a.id);
+            }
+            let mut subs: Vec<&str> = mine
+                .iter()
+                .filter_map(|a| a.menu.split_once('/').map(|m| m.1))
+                .collect();
+            subs.dedup();
+            for s in subs {
+                widgets::menu_line(ui);
+                sub_menu(ui, s, |ui| {
+                    for a in mine.iter().filter(|a| a.menu.ends_with(&format!("/{s}"))) {
+                        action_item(ui, ide, &a.id);
+                    }
+                });
+            }
+        });
+    }
+}
+
+fn sub_menu(ui: &mut Ui, name: &str, add: impl FnOnce(&mut Ui)) {
+    let r = widgets::menu_item(ui, "", name, "", true);
+    icons::mono(
+        ui.painter(),
+        "chevron-right",
+        pos2(r.rect.right() - 14.0, r.rect.center().y),
+        12.0,
+        theme::p().dim,
+    );
+    egui::containers::menu::SubMenu::default().show(ui, &r, |ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        add(ui);
+    });
+}
+
+fn projects_menu(ui: &mut Ui, ide: &mut Ide) {
+    ui.spacing_mut().item_spacing.y = 0.0;
+    for id in ["new-project", "open", "close-project"] {
+        action_item(ui, ide, id);
+    }
+    let here = ide.project.as_ref().map(|p| p.root.clone());
+    let recent: Vec<_> = ide
+        .memory
+        .recent
+        .iter()
+        .filter(|r| Some(*r) != here.as_ref() && r.is_dir())
+        .take(10)
+        .cloned()
+        .collect();
+    if !recent.is_empty() {
+        widgets::menu_line(ui);
+        label(ui, "Recent Projects");
+    }
+    for path in recent {
+        let p = theme::p();
+        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width().max(320.0), 42.0), Sense::click());
+        if resp.hovered() {
+            ui.painter().rect_filled(r, 5.0, p.selected);
+        }
+        badge(
+            ui.painter(),
+            Rect::from_center_size(pos2(r.left() + 20.0, r.center().y), vec2(24.0, 24.0)),
+            &name,
+        );
+        ui.painter().text(
+            pos2(r.left() + 42.0, r.center().y - 8.0),
+            Align2::LEFT_CENTER,
+            &name,
+            theme::ui(13.0),
+            p.text,
+        );
+        widgets::text(
+            ui.painter(),
+            pos2(r.left() + 42.0, r.center().y + 9.0),
+            Align2::LEFT_CENTER,
+            &ide.env.short(&path),
+            theme::ui(12.0),
+            p.dim,
+            r.width() - 50.0,
+        );
+        if resp.clicked() {
+            ide.open_project(&path);
+            ui.close();
+        }
+    }
+}
+
+pub fn label(ui: &mut Ui, text: &str) {
+    let (r, _) = ui.allocate_exact_size(vec2(180.0, 24.0), Sense::hover());
+    ui.painter().text(
+        pos2(r.left() + 10.0, r.center().y),
+        Align2::LEFT_CENTER,
+        text,
+        theme::medium(12.0),
+        theme::p().dim,
+    );
+}
+
+fn git_menu(ui: &mut Ui, ide: &mut Ide) {
+    ui.spacing_mut().item_spacing.y = 0.0;
+    for id in ["pull", "commit", "push", "fetch", "branch"] {
+        action_item(ui, ide, id);
+    }
+    let Some(g) = ide.git.clone() else { return };
+    egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+        for remote in [false, true] {
+            // What is here already need not be listed twice.
+            let list: Vec<_> = g
+                .branches
+                .iter()
+                .filter(|b| b.1 == remote)
+                .filter(|b| {
+                    !remote
+                        || !g
+                            .branches
+                            .iter()
+                            .any(|o| !o.1 && b.0.split_once('/').is_some_and(|x| x.1 == o.0))
+                })
+                .take(60)
+                .collect();
+            if list.is_empty() {
+                continue;
+            }
+            widgets::menu_line(ui);
+            label(ui, if remote { "On the Server" } else { "Branches" });
+            for (name, _) in list {
+                let here = *name == g.branch;
+                if widgets::menu_item(ui, if here { "check" } else { "branch" }, name, "", !here).clicked() {
+                    let short = name.split_once('/').map_or(name.as_str(), |x| x.1);
+                    let to = if remote { short } else { name };
+                    ide.git_run(&["switch", to], &format!("Now on {to}"));
+                    ui.close();
+                }
+            }
+        }
+    });
+}
+
+fn runs_menu(ui: &mut Ui, ide: &mut Ide) {
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let configs = ide.runs.configs.clone();
+    egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+        for c in &configs {
+            let icon = ide.registry.run_type(&c.kind).map_or("", |t| t.icon());
+            let state = if ide.runs.is_running(&c.name) { "running" } else { "" };
+            if widgets::menu_item(ui, icon, &c.name, state, true).clicked() {
+                ide.runs.selected.clone_from(&c.name);
+                ide.remember();
+                ui.close();
+            }
+        }
+    });
+    if configs.is_empty() {
+        label(ui, "Nothing to run was found yet");
+    }
+    widgets::menu_line(ui);
+    action_item(ui, ide, "edit-runs");
+}
+
+// ---- stripes and tool windows -----------------------------------------------
+
+fn stripe(ui: &mut Ui, ide: &mut Ide, windows: &[Box<dyn ToolWindow>], rect: Rect, left: bool) {
+    let p = theme::p();
+    let mut top = rect.top() + 7.0;
+    let mut low = rect.bottom() - 7.0;
+    // The bottom group hangs from the lower end, in its own order.
+    let mut place = |w: &dyn ToolWindow| {
+        let y = if w.side() == Side::Bottom {
+            low -= 36.0;
+            low + 2.0
+        } else {
+            top += 36.0;
+            top - 36.0
+        };
+        Rect::from_min_size(pos2(rect.center().x - 16.0, y), vec2(32.0, 32.0))
+    };
+    let mine = |w: &dyn ToolWindow| {
+        if left {
+            w.side() != Side::Right
+        } else {
+            w.side() == Side::Right
+        }
+    };
+    let list: Vec<_> = windows
+        .iter()
+        .filter(|w| mine(w.as_ref()) && w.available(ide))
+        .collect();
+    let (low_ones, high): (Vec<_>, Vec<_>) = list.into_iter().partition(|w| w.side() == Side::Bottom);
+    for w in high.into_iter().chain(low_ones.into_iter().rev()) {
+        let r = place(w.as_ref());
+        let on = [ide.layout.left, ide.layout.right, ide.layout.bottom].contains(&w.id());
+        let resp = ui.interact(r, ui.scope_id().with(w.id()), Sense::click());
+        if on || resp.hovered() {
+            ui.painter().rect_filled(r, 7.0, if on { p.pressed } else { p.hover });
+        }
+        icons::mono(
+            ui.painter(),
+            w.icon(),
+            r.center(),
+            18.0,
+            if on || resp.hovered() { p.text } else { p.dim },
+        );
+        if w.alert(ide) {
+            ui.painter()
+                .circle_filled(r.right_top() + vec2(-8.0, 8.0), 3.5, p.accent);
+        }
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, w.title()));
+        let tip = format!("{}  {}", w.title(), ide.keys_of(&format!("window-{}", w.id())));
+        if resp.on_hover_text(tip.trim_end()).clicked() {
+            ide.toggle_window(w.id());
+        }
+    }
+}
+
+fn tool_window(ui: &mut Ui, ide: &mut Ide, windows: &mut [Box<dyn ToolWindow>], id: &str, rect: Rect) {
+    let p = theme::p();
+    let Some(w) = windows.iter_mut().find(|w| w.id() == id) else {
+        return;
+    };
+    widgets::area(ui, ("window", id), rect, |ui| {
+        ui.painter().rect_filled(rect, 0.0, p.panel);
+        let head = Rect::from_min_size(rect.min, vec2(rect.width(), HEAD));
+        let t = ui.painter().text(
+            pos2(head.left() + 13.0, head.center().y),
+            Align2::LEFT_CENTER,
+            w.title(),
+            theme::semibold(13.0),
+            p.text,
+        );
+        let mut buttons = 0.0;
+        widgets::area(
+            ui,
+            "buttons",
+            Rect::from_min_max(pos2(t.right() + 8.0, head.top()), head.max - vec2(8.0, 0.0)),
+            |ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    if widgets::icon_button(ui, "minus", "Hide  Shift+Escape", false).clicked() {
+                        ide.toggle_window(w.id());
+                    }
+                    w.header(ui, ide);
+                    buttons = ui.min_rect().width();
+                });
+            },
+        );
+        let tabs = Rect::from_min_max(
+            pos2(t.right() + 10.0, head.top()),
+            pos2(head.right() - buttons - 14.0, head.bottom()),
+        );
+        widgets::area(ui, "tabs", tabs, |ui| {
+            ui.horizontal_centered(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                w.tabs(ui, ide);
+            });
+        });
+        let body = Rect::from_min_max(head.left_bottom(), rect.max);
+        widgets::area(ui, "body", body, |ui| w.ui(ui, ide));
+    });
+    if ide.layout.focus == id {
+        ide.layout.focus = "";
+    }
+}
+
+/// A tab in the head of a tool window. Returns if it was chosen, and closed.
+pub fn window_tab(ui: &mut Ui, icon: &str, title: &str, on: bool, running: bool) -> (bool, bool) {
+    let p = theme::p();
+    let g = ui
+        .painter()
+        .layout_no_wrap(title.chars().take(34).collect(), theme::ui(13.0), p.text);
+    let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + 60.0, HEAD), Sense::click());
+    if on {
+        ui.painter()
+            .rect_filled(r, 0.0, p.editor.gamma_multiply(if p.dark { 0.35 } else { 0.9 }));
+        ui.painter()
+            .hline(r.x_range(), r.bottom() - 1.5, Stroke::new(3.0, p.accent));
+    } else if resp.hovered() {
+        ui.painter().rect_filled(r, 0.0, p.hover);
+    }
+    icons::color(ui.painter(), icon, pos2(r.left() + 18.0, r.center().y), 14.0, p.dim);
+    if running {
+        ui.painter()
+            .circle_filled(pos2(r.left() + 24.0, r.center().y + 5.0), 3.0, p.green);
+    }
+    ui.painter()
+        .galley(pos2(r.left() + 31.0, r.center().y - g.size().y / 2.0), g, p.text);
+    let close = Rect::from_center_size(pos2(r.right() - 15.0, r.center().y), vec2(18.0, 18.0));
+    let c = ui.interact(close, resp.id.with("close"), Sense::click());
+    if c.hovered() {
+        ui.painter().rect_filled(close, 4.0, p.pressed);
+    }
+    if c.hovered() || resp.hovered() || on {
+        icons::mono(ui.painter(), "close", close.center(), 12.0, p.dim);
+    }
+    (resp.clicked(), c.clicked() || resp.middle_clicked())
+}
+
+// ---- tabs and editors -------------------------------------------------------
+
+fn editors(ui: &mut Ui, ide: &mut Ide, rect: Rect) {
+    let p = theme::p();
+    ui.painter().rect_filled(rect, 0.0, p.editor);
+    if ide.tabs.is_empty() {
+        nothing_open(ui, ide, rect);
+        return;
+    }
+    let head = Rect::from_min_size(rect.min, vec2(rect.width(), HEAD));
+    ui.painter().rect_filled(head, 0.0, p.editor);
+    ui.painter().hline(
+        head.x_range(),
+        head.bottom() - 0.5,
+        Stroke::new(1.0, if p.dark { p.panel } else { p.line }),
+    );
+    widgets::area(ui, "tabs", head, |ui| tabs(ui, ide, head));
+    let mut body = Rect::from_min_max(head.left_bottom(), rect.max);
+    if !ide.trusted {
+        let bar = Rect::from_min_size(body.min, vec2(body.width(), 34.0));
+        body.min.y = bar.bottom();
+        ui.painter().rect_filled(bar, 0.0, theme::mix(p.panel, p.yellow, 0.16));
+        widgets::area(ui, "safe mode", bar.shrink2(vec2(12.0, 5.0)), |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Safe mode: nothing of this project is run, and there is no code help.");
+                if widgets::link(ui, "Trust this project").clicked() {
+                    ide.dialogs.push(Box::new(crate::dialogs::Trust));
+                }
+            });
+        });
+    }
+    let at = ide.active.min(ide.tabs.len() - 1);
+    ide.active = at;
+    let id = ide.tabs[at].id;
+    let mut content = std::mem::replace(&mut ide.tabs[at].content, Content::Away);
+    widgets::area(ui, ("tab", id), body, |ui| match &mut content {
+        Content::Editor(e) => editor::show(ui, e, ide, body),
+        Content::Diff(d) => diff::show(ui, d, ide, body),
+        Content::Message(m) => widgets::empty(ui, m, ""),
+        Content::Away => {}
+    });
+    if let Some(t) = ide.tabs.iter_mut().find(|t| t.id == id) {
+        t.content = content;
+    }
+}
+
+fn tabs(ui: &mut Ui, ide: &mut Ide, head: Rect) {
+    let p = theme::p();
+    let mut close = None;
+    let mut choose = None;
+    let mut swap = None;
+    let room = Rect::from_min_max(head.min, pos2(head.right() - 104.0, head.bottom()));
+    widgets::area(ui, "row", room, |ui| {
+        egui::ScrollArea::horizontal()
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    // Two files of the same name show their folder.
+                    let titles: Vec<String> = ide
+                        .tabs
+                        .iter()
+                        .map(|t| {
+                            let twice = ide.tabs.iter().filter(|o| o.title == t.title).count() > 1;
+                            match t.path.as_deref().and_then(Path::parent).and_then(Path::file_name) {
+                                Some(d) if twice => format!("{}/{}", d.to_string_lossy(), t.title),
+                                _ => t.title.clone(),
+                            }
+                        })
+                        .collect();
+                    for (i, title) in titles.iter().enumerate() {
+                        let on = i == ide.active;
+                        let t = &ide.tabs[i];
+                        let g = ui.painter().layout_no_wrap(title.clone(), theme::ui(13.5), p.text);
+                        let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + 64.0, HEAD), Sense::click_and_drag());
+                        if resp.hovered() && !on {
+                            ui.painter().rect_filled(r, 0.0, p.hover);
+                        }
+                        if on {
+                            ui.painter()
+                                .hline(r.x_range(), r.bottom() - 1.5, Stroke::new(3.0, p.accent));
+                        }
+                        let c = pos2(r.left() + 20.0, r.center().y);
+                        match &t.content {
+                            Content::Diff(_) => icons::mono(ui.painter(), "diff", c, 16.0, p.dim),
+                            _ => file_icon(ui.painter(), ide, t.path.as_deref(), c),
+                        }
+                        let color = if on { p.text } else { theme::mix(p.text, p.dim, 0.35) };
+                        ui.painter().galley_with_override_text_color(
+                            pos2(r.left() + 34.0, r.center().y - g.size().y / 2.0),
+                            g,
+                            color,
+                        );
+                        let x = Rect::from_center_size(pos2(r.right() - 17.0, r.center().y + 0.5), vec2(18.0, 18.0));
+                        let c = ui.interact(x, resp.id.with("close"), Sense::click());
+                        let dirty = matches!(&t.content, Content::Editor(e) if e.buffer.is_dirty());
+                        if c.hovered() {
+                            ui.painter().rect_filled(x, 4.0, p.pressed);
+                        }
+                        if dirty && !c.hovered() {
+                            ui.painter().circle_filled(x.center(), 3.5, p.dim);
+                        } else if on || resp.hovered() || c.hovered() {
+                            icons::mono(ui.painter(), "close", x.center(), 12.0, p.dim);
+                        }
+                        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, on, title));
+                        if on && ui.input(|i| i.time) > 0.0 && ide.focus_editor {
+                            resp.scroll_to_me(None);
+                        }
+                        if resp.dragged()
+                            && let Some(q) = resp.interact_pointer_pos()
+                        {
+                            if q.x < r.left() && i > 0 {
+                                swap = Some((i, i - 1));
+                            } else if q.x > r.right() && i + 1 < titles.len() {
+                                swap = Some((i, i + 1));
+                            }
+                        }
+                        if c.clicked() || resp.middle_clicked() {
+                            close = Some(vec![i]);
+                        } else if resp.clicked() || resp.drag_started() {
+                            choose = Some(i);
+                        }
+                        if let Some(path) = &t.path {
+                            let c = resp.clone().on_hover_text(ide.env.short(path));
+                            c.context_menu(|ui| {
+                                ui.spacing_mut().item_spacing.y = 0.0;
+                                let n = titles.len();
+                                for (name, which) in [
+                                    ("Close", vec![i]),
+                                    ("Close Others", (0..n).filter(|o| *o != i).collect()),
+                                    ("Close to the Right", (i + 1..n).collect()),
+                                    ("Close All", (0..n).collect()),
+                                ] {
+                                    if widgets::menu_item(ui, "", name, "", !which.is_empty()).clicked() {
+                                        close = Some(which);
+                                        ui.close();
+                                    }
+                                }
+                                widgets::menu_line(ui);
+                                if widgets::menu_item(ui, "copy", "Copy Path", "", true).clicked() {
+                                    ui.copy_text(path.to_string_lossy().into_owned());
+                                    ui.close();
+                                }
+                            });
+                        }
+                    }
+                });
+            });
+    });
+    if let Some((a, b)) = swap {
+        ide.tabs.swap(a, b);
+        ide.active = b;
+    } else if let Some(i) = choose {
+        ide.active = i;
+        ide.focus_editor = true;
+    }
+    if let Some(mut list) = close {
+        list.sort_unstable();
+        for i in list.into_iter().rev() {
+            ide.close_tab(i);
+        }
+    }
+    // What the servers found, at the right end.
+    let Some(e) = ide.editor() else { return };
+    let (errors, warnings) = e.problem_count();
+    let ready = code_ready(ide, &e.path);
+    let mut x = head.right() - 14.0;
+    let y = head.center().y;
+    let mut parts: Vec<(&str, Color32, String)> = Vec::new();
+    if errors + warnings == 0 || ready == Some(false) {
+        match ready {
+            Some(true) => parts.push(("check", p.green, String::new())),
+            Some(false) => parts.push(("clock", p.dim, String::new())),
+            None => {}
+        }
+    }
+    if warnings > 0 {
+        parts.push(("warning", p.yellow, warnings.to_string()));
+    }
+    if errors > 0 {
+        parts.push(("error", p.red, errors.to_string()));
+    }
+    let end = x;
+    for (icon, color, n) in parts {
+        if !n.is_empty() {
+            x = ui
+                .painter()
+                .text(pos2(x, y), Align2::RIGHT_CENTER, n, theme::ui(12.5), p.dim)
+                .left()
+                - 4.0;
+        }
+        icons::color(ui.painter(), icon, pos2(x - 7.0, y), 14.0, color);
+        x -= 24.0;
+    }
+    if x < end {
+        let r = Rect::from_min_max(pos2(x, head.top() + 6.0), pos2(end + 4.0, head.bottom() - 6.0));
+        let tip = match ready {
+            Some(false) => "Reading the project…".to_string(),
+            _ if errors + warnings == 0 => "No problems found".into(),
+            _ => format!("{errors} errors, {warnings} warnings  F2 goes to the next"),
+        };
+        let resp = ui
+            .interact(r, ui.scope_id().with("inspection"), Sense::click())
+            .on_hover_text(tip);
+        if resp.clicked() {
+            ide.toggle_window("problems");
+        }
+    }
+}
+
+/// Is the code help of a file there? `None` if there is none for it.
+fn code_ready(ide: &Ide, path: &Path) -> Option<bool> {
+    ide.code.status(path).and_then(|s| match s.state {
+        code::ServerState::Ready => Some(true),
+        code::ServerState::Starting => Some(false),
+        _ => None,
+    })
+}
+
+pub fn file_icon(q: &Painter, ide: &Ide, path: Option<&Path>, at: egui::Pos2) {
+    let p = theme::p();
+    match path.and_then(|p| ide.registry.icon_of(p)) {
+        Some(i) => icons::draw(
+            q,
+            i.key,
+            if p.dark { i.dark } else { i.light },
+            Rect::from_center_size(at, vec2(16.0, 16.0)),
+            None,
+        ),
+        None => icons::mono(q, "file", at, 16.0, p.dim),
+    }
+}
+
+fn nothing_open(ui: &Ui, ide: &Ide, rect: Rect) {
+    let p = theme::p();
+    let c = rect.center();
+    let mark = Rect::from_center_size(pos2(c.x, c.y - 120.0), vec2(72.0, 72.0));
+    let mut q = ui.painter().clone();
+    q.set_opacity(0.4);
+    brand::mark(&q, mark, p.dark);
+    let mut y = c.y - 40.0;
+    for (name, keys) in [
+        ("Search Everywhere", "Shift Shift".to_string()),
+        ("Go to File", ide.keys_of("find-file")),
+        ("Recent Files", ide.keys_of("recent")),
+        ("Find in Files", ide.keys_of("find-in-files")),
+        ("Terminal", ide.keys_of("window-terminal")),
+    ] {
+        ui.painter()
+            .text(pos2(c.x - 8.0, y), Align2::RIGHT_CENTER, name, theme::ui(14.0), p.dim);
+        ui.painter()
+            .text(pos2(c.x + 8.0, y), Align2::LEFT_CENTER, keys, theme::ui(14.0), p.link);
+        y += 28.0;
+    }
+}
+
+fn files_dropped(ui: &Ui, ide: &mut Ide) {
+    let dropped = ui.input(|i| i.raw.dropped_files.clone());
+    for f in dropped.into_iter().map(|f| f.path().to_path_buf()) {
+        if f.is_dir() {
+            ide.open_project(&f);
+        } else {
+            ide.open(&f);
+        }
+    }
+}
+
+// ---- status bar -------------------------------------------------------------
+
+fn status_bar(ui: &mut Ui, ide: &mut Ide, bar: Rect) {
+    let p = theme::p();
+    let font = theme::ui(12.0);
+    let y = bar.center().y;
+    // From the right: each piece takes its place.
+    let mut x = bar.right() - 12.0;
+    let mut piece = |ui: &mut Ui, id: &str, icon: Option<(&str, Color32)>, text: &str, tip: &str| -> Response {
+        let g = ui.painter().layout_no_wrap(text.into(), font.clone(), p.dim);
+        let w = g.size().x + if icon.is_some() { 18.0 } else { 0.0 };
+        let r = Rect::from_min_max(pos2(x - w, bar.top()), pos2(x, bar.bottom()));
+        x -= w + 17.0;
+        let resp = ui.interact(r.expand2(vec2(6.0, 0.0)), ui.scope_id().with(id), Sense::click());
+        if resp.hovered() {
+            ui.painter().rect_filled(r.expand2(vec2(6.0, -2.0)), 4.0, p.hover);
+        }
+        let mut at = r.left();
+        if let Some((i, c)) = icon {
+            icons::color(ui.painter(), i, pos2(at + 7.0, y), 14.0, c);
+            at += 18.0;
+        }
+        ui.painter().galley(pos2(at, y - g.size().y / 2.0), g, p.dim);
+        resp.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Button, true, if text.is_empty() { tip } else { text })
+        });
+        if tip.is_empty() { resp } else { resp.on_hover_text(tip) }
+    };
+    if piece(ui, "bell", Some(("notifications", p.dim)), "", "Notifications").clicked() {
+        ide.toggle_window("notifications");
+    }
+    let path = ide.active_path();
+    if let Some(s) = path.as_ref().and_then(|p| ide.code.status(p)) {
+        let (icon, c, tip) = match &s.state {
+            code::ServerState::Ready => (
+                "check",
+                p.green,
+                "Code help is ready. Click to start it again.".to_string(),
+            ),
+            code::ServerState::Starting => ("clock", p.dim, "Reading the project…".into()),
+            code::ServerState::Missing => ("warning", p.yellow, "Not installed".into()),
+            code::ServerState::Stopped(why) => ("warning", p.yellow, format!("{why}\nClick to start it again.")),
+        };
+        let name = s.name;
+        if piece(ui, "server", Some((icon, c)), name, &tip).clicked() {
+            ide.code.restart();
+        }
+    }
+    if let Some(e) = ide.editor() {
+        let indent = if e.rules.indent == "\t" {
+            "Tab".to_string()
+        } else {
+            format!("{} spaces", e.rules.indent.len())
+        };
+        let ending = if e.buffer.crlf() { "CRLF" } else { "LF" };
+        let head = e.carets.primary();
+        let (l, c) = e.buffer.line_col(head.head);
+        let mut place = format!("{}:{}", l + 1, c + 1);
+        if e.carets.count() > 1 {
+            place = format!("{} carets", e.carets.count());
+        } else if head.has_selection() {
+            place = format!("{place} ({} chars)", head.range().len());
+        }
+        let r = piece(ui, "indent", None, &indent, "Indentation");
+        Popup::menu(&r).frame(widgets::popup_frame()).show(|ui| {
+            for (name, value) in [("2 spaces", "  "), ("4 spaces", "    "), ("Tab", "\t")] {
+                if widgets::menu_item(ui, if name == indent { "check" } else { "" }, name, "", true).clicked() {
+                    if let Some(e) = ide.editor_mut() {
+                        e.rules.indent = value.into();
+                    }
+                    ui.close();
+                }
+            }
+        });
+        piece(ui, "encoding", None, "UTF-8", "Files are read and written as UTF-8");
+        let r = piece(ui, "ending", None, ending, "Line endings");
+        Popup::menu(&r).frame(widgets::popup_frame()).show(|ui| {
+            for (name, crlf) in [("LF", false), ("CRLF", true)] {
+                if widgets::menu_item(ui, if name == ending { "check" } else { "" }, name, "", true).clicked() {
+                    if let Some(e) = ide.editor_mut() {
+                        e.buffer.set_crlf(crlf);
+                    }
+                    ui.close();
+                }
+            }
+        });
+        if piece(ui, "place", None, &place, "Go to line").clicked() {
+            ide.run_action("go-to-line");
+        }
+    }
+    let end = x;
+    let Some(project) = &ide.project else { return };
+    let mut parts = vec![project.name.clone()];
+    if let Some(f) = &path {
+        parts.extend(project.relative(f).iter().map(|s| s.to_string_lossy().into_owned()));
+    }
+    let mut at = bar.left() + 11.0;
+    for (i, s) in parts.iter().enumerate() {
+        if i > 0 {
+            icons::mono(ui.painter(), "chevron-right", pos2(at + 6.0, y), 11.0, p.faint);
+            at += 13.0;
+        }
+        if at > end - 60.0 {
+            break;
+        }
+        at = widgets::text(
+            ui.painter(),
+            pos2(at, y),
+            Align2::LEFT_CENTER,
+            s,
+            font.clone(),
+            p.dim,
+            end - at,
+        )
+        .right()
+            + 1.0;
+    }
+}
+
+// ---- messages over the window -----------------------------------------------
+
+pub fn tone(t: Tone) -> (&'static str, Color32) {
+    let p = theme::p();
+    match t {
+        Tone::Info => ("info", p.blue),
+        Tone::Good => ("success", p.green),
+        Tone::Warning => ("warning", p.yellow),
+        Tone::Error => ("error", p.red),
+    }
+}
+
+pub fn balloons(ui: &mut Ui, ide: &mut Ide, screen: Rect) {
+    let p = theme::p();
+    let mut bottom = screen.bottom() - STATUS - 12.0;
+    let now: Vec<usize> = (0..ide.notes.len())
+        .rev()
+        .filter(|i| ide.notes[*i].balloon)
+        .take(4)
+        .collect();
+    for i in now {
+        let n = ide.notes[i].clone();
+        let life = Duration::from_secs(if n.actions.is_empty() && n.tone != Tone::Error {
+            6
+        } else {
+            15
+        });
+        let right = screen.right() - STRIPE - 12.0;
+        let id = egui::Id::unique(("balloon", n.since));
+        let mut done = false;
+        let shown = egui::Area::new(id)
+            .order(egui::Order::Foreground)
+            .pivot(Align2::RIGHT_BOTTOM)
+            .fixed_pos(pos2(right, bottom))
+            .show(ui.ctx(), |ui| {
+                widgets::popup_frame()
+                    .inner_margin(egui::Margin::symmetric(12, 10))
+                    .show(ui, |ui| {
+                        ui.set_width(330.0);
+                        ui.horizontal_top(|ui| {
+                            let (icon, color) = tone(n.tone);
+                            let (r, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
+                            icons::color(ui.painter(), icon, r.center(), 16.0, color);
+                            ui.vertical(|ui| {
+                                ui.set_width(268.0);
+                                ui.spacing_mut().item_spacing.y = 4.0;
+                                ui.add(
+                                    egui::Label::new(egui::RichText::new(&n.title).font(theme::semibold(13.0))).wrap(),
+                                );
+                                if !n.text.is_empty() {
+                                    let short: String = n
+                                        .text
+                                        .lines()
+                                        .take(4)
+                                        .collect::<Vec<_>>()
+                                        .join("\n")
+                                        .chars()
+                                        .take(260)
+                                        .collect();
+                                    ui.add(egui::Label::new(egui::RichText::new(short).color(p.dim)).wrap());
+                                }
+                                if !n.actions.is_empty() {
+                                    ui.horizontal(|ui| {
+                                        for (name, act) in &n.actions {
+                                            if widgets::link(ui, name).clicked() {
+                                                act(ide);
+                                                done = true;
+                                            }
+                                        }
+                                    });
+                                }
+                            });
+                            let r = Rect::from_min_size(
+                                pos2(ui.max_rect().right() - 18.0, ui.min_rect().top()),
+                                vec2(18.0, 18.0),
+                            );
+                            let c = ui
+                                .interact(r, id.with("close"), Sense::click())
+                                .on_hover_cursor(CursorIcon::Default);
+                            icons::mono(
+                                ui.painter(),
+                                "close",
+                                r.center(),
+                                12.0,
+                                if c.hovered() { p.text } else { p.faint },
+                            );
+                            done |= c.clicked();
+                        });
+                    });
+            });
+        bottom = shown.response.rect.top() - 8.0;
+        let over = ui
+            .input(|i| i.pointer.hover_pos())
+            .is_some_and(|q| shown.response.rect.contains(q));
+        if done || (n.since.elapsed() > life && !over) {
+            if let Some(m) = ide.notes.iter_mut().find(|m| m.since == n.since) {
+                m.balloon = false;
+            }
+        } else {
+            ui.request_repaint_after(Duration::from_secs(1));
+        }
+    }
+}

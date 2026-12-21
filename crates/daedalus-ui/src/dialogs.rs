@@ -1,0 +1,1638 @@
+//! Everything that opens over the window and waits for an answer.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use daedalus_platform::ext::RunConfig;
+use daedalus_platform::project;
+use daedalus_platform::search::{self, Hit};
+use daedalus_platform::settings::ThemeChoice;
+use daedalus_platform::text::search::{Options, fuzzy};
+use egui::{
+    Align2, Color32, Event, Id, Key, Layout, Margin, Modal, Rect, RichText, ScrollArea, Sense, Slider, Stroke, Ui,
+    pos2, vec2,
+};
+
+use crate::ext::Dialog;
+use crate::ide::{Content, Ide, Tone};
+use crate::keys::Shortcut;
+use crate::widgets::{Look, button, check, field, icon_button, row, text};
+use crate::{icons, shell, theme};
+
+/// A window in the middle. `false` when the user left it.
+fn modal(ui: &Ui, id: &str, width: f32, title: &str, add: impl FnOnce(&mut Ui)) -> bool {
+    let p = theme::p();
+    let frame = crate::widgets::popup_frame()
+        .inner_margin(Margin::same(0))
+        .corner_radius(10);
+    let r = Modal::new(Id::unique(("dialog", id)))
+        .frame(frame)
+        .backdrop_color(Color32::from_black_alpha(90))
+        .show(ui.ctx(), |ui| {
+            ui.set_width(width);
+            ui.spacing_mut().item_spacing.y = 8.0;
+            let mut keep = true;
+            if !title.is_empty() {
+                let (r, _) = ui.allocate_exact_size(vec2(width, 42.0), Sense::hover());
+                ui.painter().text(
+                    pos2(r.left() + 20.0, r.center().y + 2.0),
+                    Align2::LEFT_CENTER,
+                    title,
+                    theme::semibold(14.5),
+                    p.text,
+                );
+                let x = Rect::from_center_size(pos2(r.right() - 24.0, r.center().y + 2.0), vec2(26.0, 26.0));
+                let c = ui
+                    .interact(x, ui.scope_id().with("close"), Sense::click())
+                    .on_hover_text("Close  Escape");
+                if c.hovered() {
+                    ui.painter().rect_filled(x, 6.0, p.hover);
+                }
+                icons::mono(ui.painter(), "close", x.center(), 14.0, p.dim);
+                keep = !c.clicked();
+            }
+            egui::Frame::new()
+                .inner_margin(Margin {
+                    left: 20,
+                    right: 20,
+                    top: 4,
+                    bottom: 18,
+                })
+                .show(ui, |ui| {
+                    ui.set_width(width - 40.0);
+                    add(ui);
+                });
+            keep
+        });
+    r.inner && !r.should_close()
+}
+
+fn buttons(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    ui.add_space(6.0);
+    ui.with_layout(Layout::right_to_left(egui::Align::Center).with_main_wrap(false), |ui| {
+        ui.set_height(30.0);
+        add(ui);
+    });
+}
+
+fn entered(ui: &Ui) -> bool {
+    ui.input(|i| i.key_pressed(Key::Enter))
+}
+
+/// Gives a field the keyboard the first time it is shown.
+fn focus_once(ui: &Ui, id: Id, first: &mut bool) {
+    if std::mem::take(first) {
+        ui.memory_mut(|m| m.request_focus(id));
+    }
+}
+
+fn name_label(ui: &mut Ui, s: &str) {
+    ui.label(RichText::new(s).color(theme::p().dim));
+}
+
+fn error(ui: &mut Ui, s: &str) {
+    if !s.is_empty() {
+        ui.add(egui::Label::new(RichText::new(s).color(theme::p().red)).wrap());
+    }
+}
+
+// ---- small questions --------------------------------------------------------
+
+type Answer = Box<dyn Fn(&mut Ide, &str)>;
+
+/// One line of text.
+pub struct Ask {
+    title: String,
+    label: String,
+    value: String,
+    button: String,
+    first: bool,
+    then: Answer,
+}
+
+impl Ask {
+    pub fn new(title: &str, label: &str, value: &str, button: &str, then: impl Fn(&mut Ide, &str) + 'static) -> Self {
+        Self {
+            title: title.into(),
+            label: label.into(),
+            value: value.into(),
+            button: button.into(),
+            first: true,
+            then: Box::new(then),
+        }
+    }
+}
+
+impl Dialog for Ask {
+    fn show(&mut self, ui: &mut Ui, ide: &mut Ide) -> bool {
+        let mut done = false;
+        let keep = modal(ui, "ask", 420.0, &self.title, |ui| {
+            name_label(ui, &self.label);
+            let id = Id::unique("ask field");
+            if self.first {
+                // The name without its ending is what one changes.
+                let n = self
+                    .value
+                    .rfind('.')
+                    .filter(|i| *i > 0)
+                    .map_or(self.value.chars().count(), |i| self.value[..i].chars().count());
+                let mut st = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+                let c = |i| egui::text::CCursor::new(egui::text::CharIndex(i));
+                st.cursor
+                    .set_char_range(Some(egui::text::CCursorRange::two(c(0), c(n))));
+                egui::TextEdit::store_state(ui.ctx(), id, st);
+            }
+            focus_once(ui, id, &mut self.first);
+            field(ui, id, &mut self.value, "", 380.0);
+            let ok = !self.value.trim().is_empty();
+            done = ok && entered(ui);
+            buttons(ui, |ui| {
+                ui.add_enabled_ui(ok, |ui| done |= button(ui, &self.button, Look::Main).clicked());
+            });
+        });
+        if done {
+            (self.then)(ide, self.value.trim());
+        }
+        keep && !done
+    }
+}
+
+pub struct Confirm {
+    pub title: String,
+    pub text: String,
+    pub button: String,
+    pub danger: bool,
+    pub then: Box<dyn Fn(&mut Ide)>,
+}
+
+impl Dialog for Confirm {
+    fn show(&mut self, ui: &mut Ui, ide: &mut Ide) -> bool {
+        let mut done = false;
+        let mut cancel = false;
+        let keep = modal(ui, "confirm", 440.0, &self.title, |ui| {
+            ui.add(egui::Label::new(&self.text).wrap());
+            buttons(ui, |ui| {
+                done = button(ui, &self.button, if self.danger { Look::Danger } else { Look::Main }).clicked()
+                    || entered(ui);
+                cancel = button(ui, "Cancel", Look::Plain).clicked();
+            });
+        });
+        if done {
+            (self.then)(ide);
+        }
+        keep && !done && !cancel
+    }
+}
+
+/// Asks once per project before anything of it may run.
+pub struct Trust;
+
+impl Dialog for Trust {
+    fn show(&mut self, ui: &mut Ui, ide: &mut Ide) -> bool {
+        let Some(p) = ide.project.clone() else { return false };
+        let mut answer = None;
+        let keep = modal(ui, "trust", 500.0, "Do you trust this project?", |ui| {
+            ui.label(
+                RichText::new(ide.env.short(&p.root))
+                    .font(theme::mono(12.5))
+                    .color(theme::p().dim),
+            );
+            ui.add(egui::Label::new("Running it, its scripts and code help can start programs that the project's files decide on. Trust it only if you know where it comes from.").wrap());
+            ui.add(
+                egui::Label::new(
+                    RichText::new("In safe mode you can read and edit everything, but nothing is started.")
+                        .color(theme::p().dim),
+                )
+                .wrap(),
+            );
+            buttons(ui, |ui| {
+                if button(ui, "Trust Project", Look::Main).clicked() || entered(ui) {
+                    answer = Some(true);
+                }
+                if button(ui, "Open in Safe Mode", Look::Plain).clicked() {
+                    answer = Some(false);
+                }
+            });
+        });
+        if answer == Some(true) {
+            ide.trust();
+        }
+        keep && answer.is_none()
+    }
+}
+
+pub struct About;
+
+impl Dialog for About {
+    fn show(&mut self, ui: &mut Ui, ide: &mut Ide) -> bool {
+        modal(ui, "about", 420.0, "About", |ui| {
+            let p = theme::p();
+            ui.horizontal(|ui| {
+                let (r, _) = ui.allocate_exact_size(vec2(72.0, 72.0), Sense::hover());
+                icons::draw(ui.painter(), "tile", ide.tile, r, None);
+                ui.add_space(8.0);
+                ui.vertical(|ui| {
+                    ui.add_space(8.0);
+                    ui.label(RichText::new(ide.name).font(theme::semibold(18.0)));
+                    ui.label(RichText::new(format!("Version {}", ide.version)).color(p.dim));
+                });
+            });
+            ui.add(egui::Label::new(ide.about).wrap());
+            ui.label(RichText::new(format!("Settings: {}", ide.env.short(&ide.env.config))).color(p.dim));
+            ui.label(RichText::new("MIT or Apache 2.0. Fonts: Albert Sans and JetBrains Mono (OFL).").color(p.dim));
+        })
+    }
+}
+
+// ---- files ------------------------------------------------------------------
+
+/// Asks for a name and makes it. `dir` is the folder it goes into.
+pub fn new_file(ide: &mut Ide, dir: Option<PathBuf>, folder: bool) {
+    let Some(root) = ide.project.as_ref().map(|p| p.root.clone()) else {
+        return;
+    };
+    let here = ide
+        .active_path()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+        .filter(|p| p.starts_with(&root));
+    let dir = dir.or(here).unwrap_or(root.clone());
+    let at = dir.strip_prefix(&root).unwrap_or(&dir).to_string_lossy().into_owned();
+    let label = if at.is_empty() {
+        "Name".to_string()
+    } else {
+        format!("Name, in {at}")
+    };
+    let title = if folder { "New Folder" } else { "New File" };
+    ide.dialogs.push(Box::new(Ask::new(
+        title,
+        &label,
+        "",
+        "Create",
+        move |ide, name| match project::create(&dir, name, folder) {
+            Ok(path) => {
+                ide.expanded.extend(
+                    path.ancestors()
+                        .skip(1)
+                        .take_while(|a| a.starts_with(&root))
+                        .map(Path::to_path_buf),
+                );
+                ide.reveal = Some(path.clone());
+                if !folder {
+                    ide.open(&path);
+                }
+                ide.files_changed();
+            }
+            Err(e) => ide.note(Tone::Error, "It was not created", &e),
+        },
+    )));
+}
+
+/// Chooses a folder.
+pub struct Folder {
+    title: &'static str,
+    button: &'static str,
+    path: String,
+    at: PathBuf,
+    list: Vec<project::Entry>,
+    chosen: Option<PathBuf>,
+    first: bool,
+    then: Answer,
+}
+
+impl Folder {
+    pub fn new(
+        title: &'static str,
+        button: &'static str,
+        from: &Path,
+        then: impl Fn(&mut Ide, &str) + 'static,
+    ) -> Self {
+        let mut f = Self {
+            title,
+            button,
+            path: String::new(),
+            at: PathBuf::new(),
+            list: Vec::new(),
+            chosen: None,
+            first: true,
+            then: Box::new(then),
+        };
+        f.go(from);
+        f
+    }
+
+    pub fn open(ide: &Ide) -> Self {
+        let from = ide
+            .memory
+            .recent
+            .first()
+            .and_then(|p| p.parent())
+            .filter(|p| p.is_dir())
+            .unwrap_or(&ide.env.home);
+        Self::new("Open Folder", "Open", from, |ide, p| ide.open_project(Path::new(p)))
+    }
+
+    fn go(&mut self, dir: &Path) {
+        self.at = dir.to_path_buf();
+        self.path = dir.to_string_lossy().into_owned();
+        self.list = project::list(dir)
+            .into_iter()
+            .filter(|e| e.dir && !e.name.starts_with('.'))
+            .collect();
+        self.chosen = None;
+    }
+}
+
+impl Dialog for Folder {
+    fn show(&mut self, ui: &mut Ui, ide: &mut Ide) -> bool {
+        let mut done = None;
+        let keep = modal(ui, "folder", 620.0, self.title, |ui| {
+            let id = Id::unique("folder path");
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                if icon_button(ui, "chevron-up", "Folder above", false).clicked()
+                    && let Some(up) = self.at.parent().map(Path::to_path_buf)
+                {
+                    self.go(&up);
+                }
+                if icon_button(ui, "resources-root", "Home", false).clicked() {
+                    self.go(&ide.env.home.clone());
+                }
+                focus_once(ui, id, &mut self.first);
+                let r = field(ui, id, &mut self.path, "Path", ui.available_width());
+                if r.changed() {
+                    let full = self.path.strip_prefix('~').map_or_else(
+                        || PathBuf::from(&self.path),
+                        |r| ide.env.home.join(r.trim_start_matches('/')),
+                    );
+                    if full.is_dir() {
+                        self.list = project::list(&full)
+                            .into_iter()
+                            .filter(|e| e.dir && !e.name.starts_with('.'))
+                            .collect();
+                        self.at = full;
+                        self.chosen = None;
+                    }
+                }
+            });
+            let mut into = None;
+            let p = theme::p();
+            egui::Frame::new()
+                .fill(p.editor)
+                .stroke(Stroke::new(1.0, p.line))
+                .corner_radius(6)
+                .inner_margin(Margin::symmetric(0, 5))
+                .show(ui, |ui| {
+                    ui.set_height(330.0);
+                    ScrollArea::vertical()
+                        .auto_shrink(false)
+                        .id_salt(&self.at)
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            if self.list.is_empty() {
+                                crate::widgets::empty(ui, "No folders in here", "");
+                            }
+                            for e in &self.list {
+                                let on = self.chosen.as_ref() == Some(&e.path);
+                                let (r, resp) = row(ui, 27.0, on, &e.name);
+                                icons::mono(ui.painter(), "folder", pos2(r.left() + 24.0, r.center().y), 16.0, p.dim);
+                                text(
+                                    ui.painter(),
+                                    pos2(r.left() + 40.0, r.center().y),
+                                    Align2::LEFT_CENTER,
+                                    &e.name,
+                                    theme::ui(13.0),
+                                    p.text,
+                                    r.width() - 60.0,
+                                );
+                                if resp.double_clicked() {
+                                    into = Some(e.path.clone());
+                                } else if resp.clicked() {
+                                    self.chosen = Some(e.path.clone());
+                                }
+                            }
+                        });
+                });
+            if let Some(d) = into {
+                self.go(&d);
+            }
+            let pick = self.chosen.clone().unwrap_or(self.at.clone());
+            buttons(ui, |ui| {
+                ui.add_enabled_ui(pick.is_dir(), |ui| {
+                    if button(ui, self.button, Look::Main).clicked() || entered(ui) {
+                        done = Some(pick.clone());
+                    }
+                });
+                let w = ui.available_width();
+                let (r, _) = ui.allocate_exact_size(vec2(w, 28.0), Sense::hover());
+                text(
+                    ui.painter(),
+                    r.left_center(),
+                    Align2::LEFT_CENTER,
+                    &ide.env.short(&pick),
+                    theme::ui(12.0),
+                    p.dim,
+                    w - 12.0,
+                );
+            });
+        });
+        if let Some(d) = &done {
+            (self.then)(ide, &d.to_string_lossy());
+        }
+        keep && done.is_none()
+    }
+}
+
+pub struct NewProject {
+    name: String,
+    place: String,
+    template: usize,
+    git: bool,
+    first: bool,
+    error: String,
+}
+
+impl NewProject {
+    pub fn new(ide: &Ide) -> Self {
+        let recent = ide
+            .memory
+            .recent
+            .first()
+            .and_then(|p| p.parent())
+            .filter(|p| p.is_dir() && *p != ide.env.home);
+        let place = recent.map_or_else(|| ide.env.home.join("Projects"), Path::to_path_buf);
+        let mut name = "my-project".to_string();
+        let mut n = 2;
+        while place.join(&name).exists() {
+            name = format!("my-project-{n}");
+            n += 1;
+        }
+        Self {
+            name,
+            place: place.to_string_lossy().into_owned(),
+            template: 0,
+            git: true,
+            first: true,
+            error: String::new(),
+        }
+    }
+
+    fn make(&self, ide: &mut Ide) -> Result<(), String> {
+        let name = self.name.trim();
+        if name.is_empty() || name.contains(['/', '\\']) || name.starts_with('.') {
+            return Err("Give the project a name without slashes.".into());
+        }
+        let root = PathBuf::from(&self.place).join(name);
+        if root.exists() && std::fs::read_dir(&root).is_ok_and(|mut d| d.next().is_some()) {
+            return Err("There is already something in that folder.".into());
+        }
+        std::fs::create_dir_all(&root).map_err(|e| format!("{}: {e}", root.display()))?;
+        let template = ide.registry.templates.get(self.template).cloned();
+        if let Some(t) = &template {
+            for (path, text) in (t.files)(name) {
+                let to = root.join(path);
+                if let Some(d) = to.parent() {
+                    std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+                }
+                project::write_file(&to, &text)?;
+            }
+        }
+        if self.git {
+            let env = ide.env.clone();
+            daedalus_platform::git::run(&env, &root, &["init", "-b", "main"]).ok();
+        }
+        // The user's own new files: nothing to be afraid of.
+        let root = root.canonicalize().map_err(|e| e.to_string())?;
+        ide.memory.project(&root).trusted = true;
+        ide.open_project(&root);
+        if let Some(t) = template.filter(|t| !t.open.is_empty()) {
+            ide.open(&root.join(t.open));
+        }
+        Ok(())
+    }
+}
+
+impl Dialog for NewProject {
+    fn show(&mut self, ui: &mut Ui, ide: &mut Ide) -> bool {
+        let mut done = false;
+        let mut browse = false;
+        let keep = modal(ui, "new project", 680.0, "New Project", |ui| {
+            let p = theme::p();
+            ui.horizontal_top(|ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(250.0);
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    for (i, t) in ide.registry.templates.iter().enumerate() {
+                        let (r, resp) = row(ui, 34.0, i == self.template, t.name);
+                        icons::color(ui.painter(), t.icon, pos2(r.left() + 24.0, r.center().y), 18.0, p.dim);
+                        ui.painter().text(
+                            pos2(r.left() + 42.0, r.center().y),
+                            Align2::LEFT_CENTER,
+                            t.name,
+                            theme::ui(13.0),
+                            p.text,
+                        );
+                        if resp.clicked() {
+                            self.template = i;
+                        }
+                    }
+                });
+                ui.add_space(12.0);
+                ui.vertical(|ui| {
+                    ui.set_width(360.0);
+                    ui.set_min_height(300.0);
+                    name_label(ui, "Name");
+                    let id = Id::unique("project name");
+                    focus_once(ui, id, &mut self.first);
+                    if field(ui, id, &mut self.name, "", 360.0).changed() {
+                        self.error.clear();
+                    }
+                    name_label(ui, "Location");
+                    ui.horizontal(|ui| {
+                        field(ui, Id::unique("project place"), &mut self.place, "", 326.0);
+                        browse = icon_button(ui, "folder-open", "Choose a folder", false).clicked();
+                    });
+                    let full = PathBuf::from(&self.place).join(self.name.trim());
+                    ui.label(
+                        RichText::new(format!("It will be created in {}", ide.env.short(&full)))
+                            .color(p.faint)
+                            .font(theme::ui(12.0)),
+                    );
+                    check(ui, &mut self.git, "Create Git repository");
+                    if let Some(t) = ide.registry.templates.get(self.template) {
+                        ui.add_space(6.0);
+                        ui.add(egui::Label::new(RichText::new(t.description).color(p.dim)).wrap());
+                    }
+                    error(ui, &self.error);
+                });
+            });
+            buttons(ui, |ui| {
+                done = button(ui, "Create", Look::Main).clicked() || entered(ui)
+            });
+        });
+        if browse {
+            let from = PathBuf::from(&self.place);
+            let from = from
+                .ancestors()
+                .find(|p| p.is_dir())
+                .unwrap_or(&ide.env.home)
+                .to_path_buf();
+            // This dialog comes back with the chosen folder.
+            let (name, template, git) = (self.name.clone(), self.template, self.git);
+            ide.dialogs
+                .push(Box::new(Folder::new("Location", "Choose", &from, move |ide, p| {
+                    let mut n = Self::new(ide);
+                    (n.name, n.place, n.template, n.git) = (name.clone(), p.into(), template, git);
+                    ide.dialogs.push(Box::new(n));
+                })));
+            return false;
+        }
+        if done {
+            match self.make(ide) {
+                Ok(()) => return false,
+                Err(e) => self.error = e,
+            }
+        }
+        keep
+    }
+}
+
+// ---- run configurations -----------------------------------------------------
+
+pub struct RunConfigs {
+    list: Vec<RunConfig>,
+    at: usize,
+    env: String,
+}
+
+impl RunConfigs {
+    pub fn new(ide: &Ide) -> Self {
+        let list = ide.runs.configs.clone();
+        let at = list.iter().position(|c| c.name == ide.runs.selected).unwrap_or(0);
+        let mut out = Self {
+            list,
+            at,
+            env: String::new(),
+        };
+        out.select(at);
+        out
+    }
+
+    fn select(&mut self, at: usize) {
+        self.keep_env();
+        self.at = at;
+        self.env = self
+            .list
+            .get(at)
+            .map(|c| {
+                c.env
+                    .iter()
+                    .map(|(k, v)| format!("{k}={v}"))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            })
+            .unwrap_or_default();
+    }
+
+    fn keep_env(&mut self) {
+        if let Some(c) = self.list.get_mut(self.at) {
+            let pair = |s: &str| {
+                s.split_once('=')
+                    .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
+            };
+            c.env = self
+                .env
+                .split(';')
+                .filter_map(pair)
+                .filter(|p| !p.0.is_empty())
+                .collect();
+        }
+    }
+}
+
+impl Dialog for RunConfigs {
+    fn show(&mut self, ui: &mut Ui, ide: &mut Ide) -> bool {
+        let mut done = false;
+        let mut cancel = false;
+        let types = ide.registry.run_types.clone();
+        let keep = modal(ui, "runs", 760.0, "Run Configurations", |ui| {
+            let p = theme::p();
+            ui.horizontal_top(|ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(250.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        let r = icon_button(ui, "add", "Add", false);
+                        egui::Popup::menu(&r).frame(crate::widgets::popup_frame()).show(|ui| {
+                            for t in &types {
+                                if crate::widgets::menu_item(ui, t.icon(), t.name(), "", true).clicked() {
+                                    let mut name = t.name().to_string();
+                                    let mut n = 2;
+                                    while self.list.iter().any(|c| c.name == name) {
+                                        name = format!("{} {n}", t.name());
+                                        n += 1;
+                                    }
+                                    self.list.push(RunConfig {
+                                        name,
+                                        kind: t.id().into(),
+                                        ..RunConfig::default()
+                                    });
+                                    self.select(self.list.len() - 1);
+                                    ui.close();
+                                }
+                            }
+                        });
+                        let own = self.list.get(self.at).is_some_and(|c| !c.found);
+                        ui.add_enabled_ui(own, |ui| {
+                            if icon_button(ui, "minus", "Remove", false).clicked() {
+                                self.list.remove(self.at);
+                                self.at = usize::MAX;
+                                self.select(0);
+                            }
+                        });
+                    });
+                    ScrollArea::vertical()
+                        .max_height(330.0)
+                        .auto_shrink(false)
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            let mut to = None;
+                            for (i, c) in self.list.iter().enumerate() {
+                                let (r, resp) = row(ui, 27.0, i == self.at, &c.name);
+                                let icon = types.iter().find(|t| t.id() == c.kind).map_or("", |t| t.icon());
+                                icons::color(ui.painter(), icon, pos2(r.left() + 22.0, r.center().y), 16.0, p.dim);
+                                text(
+                                    ui.painter(),
+                                    pos2(r.left() + 38.0, r.center().y),
+                                    Align2::LEFT_CENTER,
+                                    &c.name,
+                                    theme::ui(13.0),
+                                    if c.found { p.dim } else { p.text },
+                                    r.width() - 50.0,
+                                );
+                                if resp.clicked() {
+                                    to = Some(i);
+                                }
+                            }
+                            if let Some(i) = to {
+                                self.select(i);
+                            }
+                        });
+                });
+                ui.add_space(14.0);
+                ui.vertical(|ui| {
+                    ui.set_width(436.0);
+                    ui.set_min_height(360.0);
+                    let at = self.at;
+                    let Some(c) = self.list.get_mut(at) else {
+                        crate::widgets::empty(ui, "Nothing to run yet", "Add a configuration with +");
+                        return;
+                    };
+                    let kind = types.iter().find(|t| t.id() == c.kind);
+                    let before = c.clone();
+                    let id = |s: &str| Id::unique(("run config", s, at));
+                    name_label(ui, "Name");
+                    field(ui, id("name"), &mut c.name, "", 436.0);
+                    name_label(ui, kind.map_or("What to run", |t| t.target_label()));
+                    field(ui, id("target"), &mut c.target, "", 436.0);
+                    name_label(ui, "Arguments");
+                    field(ui, id("args"), &mut c.args, "", 436.0);
+                    name_label(ui, "Folder, inside the project");
+                    field(ui, id("dir"), &mut c.dir, "The project folder", 436.0);
+                    name_label(ui, "Environment");
+                    let env = field(ui, id("env"), &mut self.env, "PORT=3000; MODE=test", 436.0).changed();
+                    if c.found {
+                        ui.label(RichText::new("Found in the project. It is saved once you change it.").color(p.faint));
+                    }
+                    if *c != before || env {
+                        c.found = false;
+                    }
+                });
+            });
+            buttons(ui, |ui| {
+                done = button(ui, "Save", Look::Main).clicked() || (entered(ui) && !ui.ctx().text_edit_focused());
+                cancel = button(ui, "Cancel", Look::Plain).clicked();
+            });
+        });
+        if done {
+            self.keep_env();
+            if let Some(c) = self.list.get(self.at) {
+                ide.runs.selected.clone_from(&c.name);
+            }
+            if let Some(Err(e)) = ide.project.as_ref().map(|p| p.save_runs(&self.list)) {
+                ide.note(Tone::Error, "The configurations were not saved", &e);
+            }
+            ide.runs.configs.clone_from(&self.list);
+            ide.files_changed();
+        }
+        keep && !done && !cancel
+    }
+}
+
+// ---- search -----------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tab {
+    All,
+    Files,
+    Symbols,
+    Actions,
+    Text,
+    Recent,
+}
+
+enum Found {
+    File(PathBuf, Vec<usize>),
+    Action(usize, Vec<usize>),
+    /// Position, name, icon, and marked letters.
+    Symbol(usize, String, &'static str, Vec<usize>),
+    Hit(Hit),
+}
+
+type Hits = Arc<Mutex<Option<(String, Vec<Hit>)>>>;
+
+pub struct Search {
+    tab: Tab,
+    what: String,
+    options: Options,
+    at: usize,
+    first: bool,
+    /// For which tab, text and options the list was made.
+    made: Option<(Tab, String, Options, usize)>,
+    list: Vec<Found>,
+    hits: Hits,
+    stop: Arc<AtomicBool>,
+    busy: bool,
+    move_to: bool,
+}
+
+impl Search {
+    pub fn new(tab: Tab, ide: &Ide) -> Self {
+        let picked = ide
+            .editor()
+            .map(|e| e.buffer.slice(e.carets.primary().range()))
+            .filter(|t| !t.contains('\n') && tab == Tab::Text);
+        Self {
+            tab: if ide.project.is_none() { Tab::Actions } else { tab },
+            what: picked.unwrap_or_default(),
+            options: Options::default(),
+            at: 0,
+            first: true,
+            made: None,
+            list: Vec::new(),
+            hits: Arc::default(),
+            stop: Arc::default(),
+            busy: false,
+            move_to: false,
+        }
+    }
+
+    fn files(&self, ide: &Ide, max: usize) -> Vec<(i32, Found)> {
+        // "name:12" finds the file; the line is used when it opens.
+        let what = self.what.split(':').next().unwrap_or_default().trim();
+        let root = ide.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
+        let mut out: Vec<(i32, Found)> = ide
+            .files
+            .iter()
+            .filter_map(|f| {
+                let name = f.file_name()?.to_str()?;
+                let (score, marks) = match fuzzy(what, name) {
+                    Some((s, m)) => (s + 20, m),
+                    None if what.contains('/') => (fuzzy(what, f.strip_prefix(&root).ok()?.to_str()?)?.0, Vec::new()),
+                    None => return None,
+                };
+                Some((score - name.len() as i32 / 4, Found::File(f.clone(), marks)))
+            })
+            .collect();
+        out.sort_by_key(|o| std::cmp::Reverse(o.0));
+        out.truncate(max);
+        out
+    }
+
+    fn actions(&self, ide: &Ide, max: usize) -> Vec<(i32, Found)> {
+        let mut out: Vec<_> = ide
+            .actions
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| (a.enabled)(ide))
+            .filter_map(|(i, a)| {
+                fuzzy(&self.what, a.name.trim_start_matches('-')).map(|(s, m)| (s, Found::Action(i, m)))
+            })
+            .collect();
+        out.sort_by_key(|o| std::cmp::Reverse(o.0));
+        out.truncate(max);
+        out
+    }
+
+    fn symbols(&self, ide: &Ide, max: usize) -> Vec<(i32, Found)> {
+        let Some(e) = ide.editor() else { return Vec::new() };
+        let mut out: Vec<_> = e
+            .outline
+            .iter()
+            .filter_map(|i| {
+                fuzzy(&self.what, &i.name).map(|(s, m)| (s, Found::Symbol(i.at, i.name.clone(), i.kind.icon(), m)))
+            })
+            .collect();
+        if !self.what.is_empty() {
+            out.sort_by_key(|o| std::cmp::Reverse(o.0));
+        }
+        out.truncate(max);
+        out
+    }
+
+    fn make(&mut self, ide: &mut Ide) {
+        let key = (self.tab, self.what.clone(), self.options, ide.files.len());
+        if self.made.as_ref() == Some(&key) {
+            return;
+        }
+        self.made = Some(key);
+        self.at = 0;
+        let some = !self.what.trim().is_empty();
+        let mut list = match self.tab {
+            Tab::Text => {
+                self.look(ide);
+                return;
+            }
+            Tab::Files => self.files(ide, 200),
+            Tab::Actions => self.actions(ide, 200),
+            Tab::Symbols => self.symbols(ide, 500),
+            Tab::All if some => {
+                let mut l = self.files(ide, 40);
+                l.extend(self.symbols(ide, 20));
+                l.extend(self.actions(ide, 20));
+                l.sort_by_key(|o| std::cmp::Reverse(o.0));
+                l
+            }
+            Tab::All | Tab::Recent => {
+                // The file one was in before comes first.
+                let mut seen: Vec<PathBuf> = ide.recent_files();
+                seen.retain(|p| Some(p) != ide.active_path().as_ref());
+                seen.into_iter()
+                    .filter_map(|p| {
+                        let m = fuzzy(&self.what, p.file_name()?.to_str()?)?;
+                        Some((0, Found::File(p, m.1)))
+                    })
+                    .collect()
+            }
+        };
+        self.list = list.drain(..).map(|l| l.1).collect();
+    }
+
+    /// Text in every file, on a thread of its own.
+    fn look(&mut self, ide: &Ide) {
+        self.stop.store(true, Ordering::Relaxed);
+        if self.what.chars().count() < 2 {
+            self.list.clear();
+            self.busy = false;
+            return;
+        }
+        self.stop = Arc::default();
+        self.busy = true;
+        let (files, what, o, stop, to, ctx) = (
+            ide.files.clone(),
+            self.what.clone(),
+            self.options,
+            self.stop.clone(),
+            self.hits.clone(),
+            ide.ctx.clone(),
+        );
+        std::thread::spawn(move || {
+            let hits = search::in_files(&files, &what, o, &stop);
+            if !stop.load(Ordering::Relaxed) {
+                if let Ok(mut t) = to.lock() {
+                    *t = Some((what, hits));
+                }
+                ctx.request_repaint();
+            }
+        });
+    }
+
+    fn choose(&self, ide: &mut Ide) {
+        match self.list.get(self.at) {
+            Some(Found::File(p, _)) => {
+                let mut n = self
+                    .what
+                    .split(':')
+                    .skip(1)
+                    .map(|n| n.trim().parse::<usize>().unwrap_or(1).max(1) - 1);
+                match n.next() {
+                    Some(l) => ide.open_at(p, l, n.next().unwrap_or(0)),
+                    None => ide.open(p),
+                }
+            }
+            Some(Found::Action(i, _)) => {
+                let a = ide.actions[*i].clone();
+                (a.run)(ide);
+            }
+            Some(Found::Symbol(at, ..)) => {
+                ide.push_place();
+                if let Some(e) = ide.editor_mut() {
+                    e.go_to(*at);
+                }
+            }
+            Some(Found::Hit(h)) => {
+                ide.open_at(&h.path, h.line, h.start);
+                if let Some(e) = ide.editor_mut() {
+                    let (a, b) = (e.buffer.pos(h.line, h.start), e.buffer.pos(h.line, h.end));
+                    e.carets = daedalus_platform::text::Carets::one(daedalus_platform::text::Caret::select(a, b));
+                }
+            }
+            None => {}
+        }
+    }
+}
+
+impl Dialog for Search {
+    fn show(&mut self, ui: &mut Ui, ide: &mut Ide) -> bool {
+        let taken = self
+            .hits
+            .lock()
+            .ok()
+            .and_then(|mut h| h.take())
+            .filter(|h| h.0 == self.what && self.tab == Tab::Text);
+        if let Some((_, hits)) = taken {
+            self.busy = false;
+            self.list = hits.into_iter().map(Found::Hit).collect();
+        }
+        self.make(ide);
+        let (mut done, mut to_window) = (false, false);
+        let width = (ui.ctx().content_rect().width() - 80.0).min(760.0);
+        let keep = modal(ui, "search", width, "", |ui| {
+            let p = theme::p();
+            // The keys come before the field sees them.
+            let before = self.at;
+            let (enter, _) = crate::widgets::list_keys(ui, &mut self.at, self.list.len());
+            done = enter && !self.list.is_empty();
+            self.move_to |= before != self.at;
+            ui.add_space(10.0);
+            let tabs: &[(Tab, &str)] = if ide.project.is_some() {
+                &[
+                    (Tab::All, "All"),
+                    (Tab::Files, "Files"),
+                    (Tab::Symbols, "This File"),
+                    (Tab::Actions, "Actions"),
+                    (Tab::Text, "Text"),
+                    (Tab::Recent, "Recent"),
+                ]
+            } else {
+                &[(Tab::Actions, "Actions")]
+            };
+            if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Tab)) {
+                let i = tabs.iter().position(|t| t.0 == self.tab).unwrap_or(0);
+                self.tab = tabs[(i + 1) % tabs.len()].0;
+            }
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                for (t, name) in tabs {
+                    let on = *t == self.tab;
+                    let g = ui.painter().layout_no_wrap(
+                        (*name).into(),
+                        theme::medium(13.0),
+                        if on { p.text } else { p.dim },
+                    );
+                    let (r, resp) = ui.allocate_exact_size(g.size() + vec2(20.0, 10.0), Sense::click());
+                    if on || resp.hovered() {
+                        ui.painter().rect_filled(r, 6.0, if on { p.selected } else { p.hover });
+                    }
+                    ui.painter().galley(r.center() - g.size() / 2.0, g, p.text);
+                    if resp.clicked() {
+                        self.tab = *t;
+                    }
+                }
+                if self.tab == Tab::Text {
+                    ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                        check(ui, &mut self.options.words, "Whole words");
+                        check(ui, &mut self.options.case, "Match case");
+                    });
+                }
+            });
+            let id = Id::unique("search field");
+            focus_once(ui, id, &mut self.first);
+            let hint = match self.tab {
+                Tab::Text => "Text in every file",
+                Tab::Files => "File name, or name:line",
+                _ => "Type to search",
+            };
+            field(ui, id, &mut self.what, hint, width - 40.0);
+            if !ui.memory(|m| m.has_focus(id)) {
+                ui.memory_mut(|m| m.request_focus(id));
+            }
+            self.make(ide);
+            let root = ide.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
+            ScrollArea::vertical()
+                .max_height(420.0)
+                .min_scrolled_height(420.0)
+                .auto_shrink(false)
+                .show(ui, |ui| {
+                    ui.set_min_height(410.0);
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    if self.list.is_empty() {
+                        let (t, h) = match self.tab {
+                            _ if self.busy => ("Searching…", ""),
+                            Tab::Text if self.what.chars().count() < 2 => ("Type at least two letters", ""),
+                            _ if self.what.is_empty() => {
+                                ("Files you open will be listed here", "Tab goes to the next group")
+                            }
+                            _ => ("Nothing found", ""),
+                        };
+                        crate::widgets::empty(ui, t, h);
+                    }
+                    for i in 0..self.list.len() {
+                        let on = i == self.at;
+                        let (r, resp) = row(ui, 27.0, on, "result");
+                        if on && std::mem::take(&mut self.move_to) {
+                            resp.scroll_to_me(None);
+                        }
+                        if resp.clicked() {
+                            self.at = i;
+                            done = true;
+                        }
+                        if !ui.is_rect_visible(r) {
+                            continue;
+                        }
+                        let (c, x) = (pos2(r.left() + 22.0, r.center().y), pos2(r.left() + 38.0, r.center().y));
+                        let right = pos2(r.right() - 14.0, r.center().y);
+                        let font = theme::ui(13.0);
+                        match &self.list[i] {
+                            Found::File(f, marks) => {
+                                shell::file_icon(ui.painter(), ide, Some(f), c);
+                                let name = f.file_name().unwrap_or_default().to_string_lossy();
+                                let t =
+                                    crate::widgets::marked_text(ui.painter(), x, &name, marks, &font, r.width() * 0.6);
+                                let dir = f
+                                    .parent()
+                                    .and_then(|d| d.strip_prefix(&root).ok())
+                                    .unwrap_or(Path::new(""))
+                                    .to_string_lossy();
+                                text(
+                                    ui.painter(),
+                                    right,
+                                    Align2::RIGHT_CENTER,
+                                    &dir,
+                                    theme::ui(12.0),
+                                    p.dim,
+                                    right.x - t.right() - 20.0,
+                                );
+                            }
+                            Found::Action(a, marks) => {
+                                let act = &ide.actions[*a];
+                                if !act.icon.is_empty() {
+                                    icons::color(ui.painter(), act.icon, c, 16.0, p.dim);
+                                }
+                                let t = crate::widgets::marked_text(
+                                    ui.painter(),
+                                    x,
+                                    act.name.trim_start_matches('-'),
+                                    marks,
+                                    &font,
+                                    r.width() * 0.6,
+                                );
+                                text(
+                                    ui.painter(),
+                                    t.right_center() + vec2(10.0, 0.0),
+                                    Align2::LEFT_CENTER,
+                                    act.menu,
+                                    theme::ui(12.0),
+                                    p.faint,
+                                    160.0,
+                                );
+                                text(
+                                    ui.painter(),
+                                    right,
+                                    Align2::RIGHT_CENTER,
+                                    &ide.keymap.text(*a),
+                                    theme::ui(12.0),
+                                    p.dim,
+                                    200.0,
+                                );
+                            }
+                            Found::Symbol(_, name, icon, marks) => {
+                                icons::color(ui.painter(), icon, c, 16.0, p.dim);
+                                crate::widgets::marked_text(ui.painter(), x, name, marks, &font, r.width() - 60.0);
+                            }
+                            Found::Hit(h) => {
+                                let name = format!(
+                                    "{}:{}",
+                                    h.path.file_name().unwrap_or_default().to_string_lossy(),
+                                    h.line + 1
+                                );
+                                let e = text(
+                                    ui.painter(),
+                                    right,
+                                    Align2::RIGHT_CENTER,
+                                    &name,
+                                    theme::ui(12.0),
+                                    p.dim,
+                                    r.width() * 0.4,
+                                );
+                                hit_text(ui, h, pos2(r.left() + 16.0, r.center().y), e.left() - r.left() - 30.0);
+                            }
+                        }
+                    }
+                });
+            if self.tab == Tab::Text && !self.list.is_empty() {
+                ui.horizontal(|ui| {
+                    let n = self.list.len();
+                    ui.label(RichText::new(format!("{n}{} places", if n >= 2000 { "+" } else { "" })).color(p.dim));
+                    ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                        to_window = crate::widgets::link(ui, "Open in the Find window").clicked();
+                    });
+                });
+            }
+        });
+        if to_window {
+            let hits = self
+                .list
+                .drain(..)
+                .filter_map(|f| if let Found::Hit(h) = f { Some(h) } else { None })
+                .collect();
+            ide.found = crate::ide::Found {
+                title: format!("\"{}\"", self.what),
+                hits,
+                busy: false,
+            };
+            ide.show_window("find");
+        } else if done {
+            self.choose(ide);
+        }
+        let open = keep && !done && !to_window;
+        if !open {
+            self.stop.store(true, Ordering::Relaxed);
+        }
+        open
+    }
+}
+
+/// A line of code with the found part marked.
+pub fn hit_text(ui: &Ui, h: &Hit, at: egui::Pos2, width: f32) {
+    let p = theme::p();
+    let lead = h.text.chars().take_while(|c| c.is_whitespace()).count().min(h.start);
+    let part = |a: usize, b: usize| h.text.chars().skip(a).take(b.saturating_sub(a)).collect::<String>();
+    // A long line shows what is around the place.
+    let from = if h.start - lead > 60 { h.start - 40 } else { lead };
+    let mut job = egui::text::LayoutJob::default();
+    let f = |c: Color32| egui::TextFormat::simple(theme::mono(12.5), c);
+    job.append(&part(from, h.start), 0.0, f(p.dim));
+    let mut mark = f(p.text);
+    mark.background = p.found;
+    job.append(&part(h.start, h.end), 0.0, mark);
+    job.append(&part(h.end, h.end + 200), 0.0, f(p.dim));
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(20.0));
+    let g = ui.painter().layout_job(job);
+    ui.painter().galley(at - vec2(0.0, g.size().y / 2.0), g, p.text);
+}
+
+// ---- settings ---------------------------------------------------------------
+
+#[derive(Default)]
+pub struct Settings {
+    page: usize,
+    want: &'static str,
+    filter: String,
+    /// The action that waits for a new shortcut.
+    listening: Option<String>,
+}
+
+impl Settings {
+    pub fn page(name: &'static str) -> Self {
+        Self {
+            want: name,
+            ..Self::default()
+        }
+    }
+}
+
+const PAGES: [&str; 5] = ["Appearance", "Editor", "Keymap", "Terminal and Runs", "Plugins"];
+
+impl Dialog for Settings {
+    fn show(&mut self, ui: &mut Ui, ide: &mut Ide) -> bool {
+        let before = ide.settings.clone();
+        let mut names: Vec<&'static str> = PAGES.to_vec();
+        names.extend(ide.settings_pages.iter().map(|p| p.name));
+        if !self.want.is_empty() {
+            self.page = names.iter().position(|n| *n == self.want).unwrap_or(0);
+            self.want = "";
+        }
+        // Escape belongs to the shortcut that is being pressed.
+        let width = (ui.ctx().content_rect().width() - 60.0).min(860.0);
+        let keep = modal(ui, "settings", width, "Settings", |ui| {
+            ui.horizontal_top(|ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(180.0);
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    for (i, n) in names.iter().enumerate() {
+                        let (r, resp) = row(ui, 29.0, i == self.page, n);
+                        ui.painter().text(
+                            pos2(r.left() + 16.0, r.center().y),
+                            Align2::LEFT_CENTER,
+                            n,
+                            theme::ui(13.0),
+                            theme::p().text,
+                        );
+                        if resp.clicked() {
+                            self.page = i;
+                            self.listening = None;
+                        }
+                    }
+                });
+                ui.add_space(18.0);
+                ui.vertical(|ui| {
+                    let w = width - 40.0 - 180.0 - 34.0;
+                    ui.set_width(w);
+                    ScrollArea::vertical()
+                        .id_salt(self.page)
+                        .max_height(480.0)
+                        .auto_shrink(false)
+                        .show(ui, |ui| {
+                            ui.set_min_height(470.0);
+                            ui.set_width(w - 14.0);
+                            ui.spacing_mut().item_spacing.y = 7.0;
+                            match self.page {
+                                0 => appearance(ui, ide),
+                                1 => editor(ui, ide),
+                                2 => self.keymap(ui, ide),
+                                3 => runs(ui, ide),
+                                4 => plugins(ui, ide),
+                                n => {
+                                    if let Some(p) = ide.settings_pages.get(n - PAGES.len()).copied() {
+                                        (p.ui)(ui, ide);
+                                    }
+                                }
+                            }
+                        });
+                });
+            });
+        });
+        if ide.settings != before {
+            ide.apply_look();
+            ide.save_settings();
+        }
+        keep
+    }
+}
+
+fn choice<T: PartialEq + Copy>(ui: &mut Ui, now: &mut T, all: &[(T, &str)]) {
+    let p = theme::p();
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        for (v, name) in all {
+            let on = *now == *v;
+            let g = ui.painter().layout_no_wrap((*name).into(), theme::ui(13.0), p.text);
+            let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + 26.0, 28.0), Sense::click());
+            let edge = if on {
+                Stroke::new(1.5, p.accent)
+            } else {
+                Stroke::new(1.0, p.field_edge)
+            };
+            let fill = if on {
+                p.selected
+            } else if resp.hovered() {
+                p.hover
+            } else {
+                Color32::TRANSPARENT
+            };
+            ui.painter().rect(r, 6.0, fill, edge, egui::StrokeKind::Inside);
+            ui.painter().galley(r.center() - g.size() / 2.0, g, p.text);
+            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, *name));
+            if resp.clicked() {
+                *now = *v;
+            }
+        }
+    });
+}
+
+const THEMES: [(ThemeChoice, &str); 3] = [
+    (ThemeChoice::Dark, "Dark"),
+    (ThemeChoice::Light, "Light"),
+    (ThemeChoice::System, "Like the system"),
+];
+
+fn slider(ui: &mut Ui, label: &str, v: &mut f32, range: std::ops::RangeInclusive<f32>, step: f64) {
+    ui.horizontal(|ui| {
+        ui.add_sized(vec2(150.0, 24.0), egui::Label::new(label).halign(egui::Align::Min));
+        ui.add(
+            Slider::new(v, range)
+                .step_by(step)
+                .fixed_decimals(if step < 1.0 { 2 } else { 0 }),
+        );
+    });
+}
+
+fn appearance(ui: &mut Ui, ide: &mut Ide) {
+    name_label(ui, "Colours");
+    choice(ui, &mut ide.settings.theme, &THEMES);
+    ui.add_space(8.0);
+    name_label(ui, "Size of the whole window");
+    choice(
+        ui,
+        &mut ide.settings.zoom,
+        &[
+            (0.9, "90 %"),
+            (1.0, "100 %"),
+            (1.1, "110 %"),
+            (1.25, "125 %"),
+            (1.5, "150 %"),
+        ],
+    );
+    ui.add_space(8.0);
+    check(
+        ui,
+        &mut ide.settings.reopen_project,
+        "Open the last project when the IDE starts",
+    );
+}
+
+fn editor(ui: &mut Ui, ide: &mut Ide) {
+    let s = &mut ide.settings;
+    slider(ui, "Font size", &mut s.font_size, 9.0..=28.0, 1.0);
+    slider(ui, "Line height", &mut s.line_height, 1.2..=2.2, 0.05);
+    ui.add_space(4.0);
+    check(ui, &mut s.line_numbers, "Line numbers");
+    check(ui, &mut s.indent_guides, "Lines that show the indentation");
+    check(ui, &mut s.inlay_hints, "Types and parameter names in the code");
+    ui.add_space(8.0);
+    name_label(ui, "When a file is saved");
+    check(ui, &mut s.format_on_save, "Reformat it");
+    check(ui, &mut s.trim_on_save, "Remove spaces at the ends of lines");
+    check(ui, &mut s.final_newline, "End it with a line break");
+    check(
+        ui,
+        &mut s.autosave,
+        "Save by itself when the IDE loses the focus and before a run",
+    );
+}
+
+fn runs(ui: &mut Ui, ide: &mut Ide) {
+    name_label(ui, "Shell of the terminal");
+    let hint = std::env::var("SHELL").unwrap_or_default();
+    field(ui, Id::unique("shell"), &mut ide.settings.shell, &hint, 360.0);
+    ui.label(RichText::new("Empty is your login shell. It is used for the next terminal.").color(theme::p().dim));
+}
+
+fn plugins(ui: &mut Ui, ide: &mut Ide) {
+    let p = theme::p();
+    ui.label(RichText::new("What this IDE is made of. A change counts from the next start.").color(p.dim));
+    for (id, name, about) in ide.plugins.clone() {
+        let mut on = !ide.settings.disabled_plugins.iter().any(|d| d == id);
+        if check(ui, &mut on, name).changed() {
+            ide.settings.disabled_plugins.retain(|d| d != id);
+            if !on {
+                ide.settings.disabled_plugins.push(id.into());
+            }
+        }
+        ui.horizontal(|ui| {
+            ui.add_space(24.0);
+            ui.add(egui::Label::new(RichText::new(about).color(p.dim)).wrap());
+        });
+    }
+}
+
+impl Settings {
+    fn keymap(&mut self, ui: &mut Ui, ide: &mut Ide) {
+        let p = theme::p();
+        field(
+            ui,
+            Id::unique("keymap filter"),
+            &mut self.filter,
+            "Name or shortcut",
+            ui.available_width(),
+        );
+        if let Some(id) = &self.listening {
+            let hit = ui.input_mut(|i| {
+                let k = i.events.iter().find_map(|e| match e {
+                    Event::Key {
+                        key,
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } => Some(Shortcut::of(*key, *modifiers)),
+                    _ => None,
+                });
+                i.events.retain(|e| !matches!(e, Event::Key { .. } | Event::Text(_)));
+                k
+            });
+            if let Some(s) = hit {
+                if s.key != Key::Escape {
+                    ide.settings.keymap.insert(id.clone(), s.text());
+                }
+                self.listening = None;
+            }
+        }
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let own: BTreeMap<String, String> = ide.settings.keymap.clone();
+        let list = ide.actions.clone();
+        for (i, a) in list.iter().enumerate() {
+            let name = a.name.trim_start_matches('-');
+            let keys = ide.keymap.text(i);
+            let f = self.filter.to_lowercase();
+            if !name.to_lowercase().contains(&f) && !keys.to_lowercase().contains(&f) {
+                continue;
+            }
+            let (r, resp) = row(ui, 28.0, false, name);
+            if !ui.is_rect_visible(r) {
+                continue;
+            }
+            ui.painter().text(
+                pos2(r.left() + 14.0, r.center().y),
+                Align2::LEFT_CENTER,
+                name,
+                theme::ui(13.0),
+                p.text,
+            );
+            let listening = self.listening.as_ref() == Some(&a.id);
+            let changed = own.contains_key(&a.id);
+            let clash = !keys.is_empty()
+                && list
+                    .iter()
+                    .enumerate()
+                    .any(|(j, _)| j != i && ide.keymap.text(j) == keys);
+            let (t, c) = match () {
+                () if listening => ("Press the new shortcut…".to_string(), p.link),
+                () if clash => (format!("{keys}  (used twice)"), p.yellow),
+                () => (keys, if changed { p.link } else { p.dim }),
+            };
+            ui.painter().text(
+                pos2(r.right() - 40.0, r.center().y),
+                Align2::RIGHT_CENTER,
+                t,
+                theme::ui(13.0),
+                c,
+            );
+            if changed {
+                let x = Rect::from_center_size(pos2(r.right() - 22.0, r.center().y), vec2(22.0, 22.0));
+                let b = ui
+                    .interact(x, resp.id.with("reset"), Sense::click())
+                    .on_hover_text("As it was");
+                icons::mono(
+                    ui.painter(),
+                    "refresh",
+                    x.center(),
+                    14.0,
+                    if b.hovered() { p.text } else { p.dim },
+                );
+                if b.clicked() {
+                    ide.settings.keymap.remove(&a.id);
+                    continue;
+                }
+            }
+            if resp.on_hover_text("Click to change").clicked() {
+                self.listening = Some(a.id.clone());
+            }
+        }
+    }
+}
+
+// ---- the first start --------------------------------------------------------
+
+/// One page: how it should look. Everything else has a good default.
+#[derive(Default)]
+pub struct FirstStart {
+    shown: bool,
+}
+
+impl Dialog for FirstStart {
+    fn show(&mut self, ui: &mut Ui, ide: &mut Ide) -> bool {
+        self.shown = true;
+        let mut done = false;
+        let before = ide.settings.clone();
+        let keep = modal(ui, "first start", 520.0, &format!("Welcome to {}", ide.name), |ui| {
+            let p = theme::p();
+            name_label(ui, "Choose how it looks. You can change it later in Settings.");
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 14.0;
+                for (dark, choice, name) in [(true, ThemeChoice::Dark, "Dark"), (false, ThemeChoice::Light, "Light")] {
+                    let (r, resp) = ui.allocate_exact_size(vec2(233.0, 150.0), Sense::click());
+                    let on =
+                        ide.settings.theme == choice || (ide.settings.theme == ThemeChoice::System && p.dark == dark);
+                    preview(ui, r, dark);
+                    let edge = if on {
+                        Stroke::new(2.0, p.accent)
+                    } else {
+                        Stroke::new(1.0, p.field_edge)
+                    };
+                    ui.painter().rect_stroke(r, 8.0, edge, egui::StrokeKind::Inside);
+                    ui.painter().text(
+                        pos2(r.left() + 12.0, r.bottom() - 13.0),
+                        Align2::LEFT_CENTER,
+                        name,
+                        theme::medium(13.0),
+                        if dark { theme::STONE } else { theme::INK },
+                    );
+                    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, name));
+                    if resp.clicked() {
+                        ide.settings.theme = choice;
+                    }
+                }
+            });
+            ui.add_space(4.0);
+            name_label(ui, "Size");
+            choice(
+                ui,
+                &mut ide.settings.zoom,
+                &[(1.0, "100 %"), (1.1, "110 %"), (1.25, "125 %"), (1.5, "150 %")],
+            );
+            buttons(ui, |ui| done = button(ui, "Start", Look::Main).clicked() || entered(ui));
+        });
+        if ide.settings != before {
+            ide.apply_look();
+        }
+        if done || !keep {
+            ide.settings.started = true;
+            ide.save_settings();
+            return false;
+        }
+        true
+    }
+}
+
+/// A small drawing of the window in the other colours.
+fn preview(ui: &Ui, r: Rect, dark: bool) {
+    let c = |d: u32, l: u32| {
+        let [_, r, g, b] = if dark { d } else { l }.to_be_bytes();
+        Color32::from_rgb(r, g, b)
+    };
+    let q = ui.painter();
+    q.rect_filled(r, 8.0, c(0x2b2d30, 0xf7f8fa));
+    let ed = Rect::from_min_max(r.min + vec2(66.0, 18.0), r.max - vec2(1.0, 27.0));
+    q.rect_filled(ed, 0.0, c(0x1e1f22, 0xffffff));
+    for (i, w) in [30.0, 24.0, 36.0, 22.0, 28.0].iter().enumerate() {
+        let y = r.top() + 30.0 + i as f32 * 14.0;
+        q.rect_filled(
+            Rect::from_min_size(pos2(r.left() + 12.0 + (i % 3) as f32 * 5.0, y), vec2(*w, 4.0)),
+            2.0,
+            c(0x6f737a, 0xa8adbd),
+        );
+    }
+    let code = [
+        (0.0, 26.0, 0xcf8e6d, 0x0a34b0),
+        (30.0, 44.0, 0x56a8f5, 0x00627a),
+        (12.0, 60.0, 0x6aab73, 0x0b7a1e),
+        (12.0, 34.0, 0xbcbec4, 0x3a3d46),
+        (50.0, 30.0, 0x2aacb8, 0x1750eb),
+        (0.0, 12.0, 0xbcbec4, 0x3a3d46),
+    ];
+    let rows = [0.0, 0.0, 1.0, 2.0, 2.0, 3.0];
+    for ((x, w, d, l), y) in code.into_iter().zip(rows) {
+        q.rect_filled(
+            Rect::from_min_size(ed.min + vec2(14.0 + x, 16.0 + y * 17.0), vec2(w, 5.0)),
+            2.0,
+            c(d, l),
+        );
+    }
+}
+
+/// Files of the open tabs, and those that were closed, newest first.
+impl Ide {
+    pub fn recent_files(&self) -> Vec<PathBuf> {
+        let mut out: Vec<PathBuf> = self.seen.iter().rev().filter(|p| p.is_file()).cloned().collect();
+        for t in &self.tabs {
+            if let (Some(p), Content::Editor(_) | Content::Away) = (&t.path, &t.content)
+                && !out.contains(p)
+            {
+                out.push(p.clone());
+            }
+        }
+        out
+    }
+}

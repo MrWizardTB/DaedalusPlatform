@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Run cargo inside a memory-capped systemd scope so a heavy build is
+# stopped on its own instead of the kernel OOM-killing the desktop session.
+# Usage: scripts/cargo-safe test --workspace
+set -euo pipefail
+export PATH="$HOME/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin:$HOME/.cargo/bin:$PATH"
+MAX="${CARGO_SAFE_MAX:-4500M}"
+exec systemd-run --user --scope --quiet -p MemoryMax="$MAX" -p MemorySwapMax=1G \
+  nice -n 10 cargo "$@"

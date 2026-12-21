@@ -1,0 +1,1416 @@
+//! Draws an editor and turns keys and the mouse into edits.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use daedalus_platform::git::LineMark;
+use daedalus_platform::lsp::Severity;
+use daedalus_platform::syntax::Token;
+use daedalus_platform::text::ops::{self, Motion};
+use daedalus_platform::text::{Caret, Carets};
+use egui::text::{CCursor, CharIndex, LayoutJob, TextFormat};
+use egui::{
+    Align2, Area, Color32, CursorIcon, Event, EventFilter, Galley, Id, ImeEvent, Key, Modifiers, Order, Pos2, Rect,
+    Response, Sense, Shape, Stroke, Ui, pos2, vec2,
+};
+
+use super::Editor;
+use crate::ide::Ide;
+use crate::{code, icons, markdown, theme, widgets};
+
+const CRUMBS: f32 = 26.0;
+const FIND: f32 = 38.0;
+/// Longer lines are cut on screen, not in the file.
+const MAX_LINE: usize = 6000;
+
+struct Metrics {
+    row: f32,
+    size: f32,
+    /// Where the text begins, from the left edge.
+    gutter: f32,
+    text: Rect,
+}
+
+/// A drawn line, and the hints between its characters: column and length.
+struct Line {
+    galley: Arc<Galley>,
+    hints: Vec<(usize, usize)>,
+    y: f32,
+}
+
+impl Line {
+    fn x(&self, col: usize, after_hint: bool) -> f32 {
+        let add: usize = self
+            .hints
+            .iter()
+            .filter(|h| h.0 < col || (after_hint && h.0 == col))
+            .map(|h| h.1)
+            .sum();
+        self.galley
+            .pos_from_cursor(CCursor::new(CharIndex(col.min(MAX_LINE) + add)))
+            .left()
+    }
+
+    fn col(&self, x: f32) -> usize {
+        let mut i = self.galley.cursor_from_pos(vec2(x, 1.0)).index.0;
+        for (at, n) in &self.hints {
+            if i > *at {
+                i = if i > at + n { i - n } else { *at };
+            }
+        }
+        i
+    }
+}
+
+pub fn show(ui: &mut Ui, ed: &mut Editor, ide: &mut Ide, rect: Rect) {
+    let p = theme::p();
+    ui.painter().rect_filled(rect, 0.0, p.editor);
+    ed.refresh();
+    ed.update_find();
+    if ed.structure_version != Some(ed.buffer.version()) || ed.marks_version != Some(ed.buffer.version()) {
+        ui.request_repaint_after(Duration::from_millis(190));
+    }
+    let mut body = rect;
+    if ed.find.open {
+        let h = if ed.find.replacing { FIND * 2.0 - 4.0 } else { FIND };
+        let bar = Rect::from_min_max(rect.min, pos2(rect.right(), rect.top() + h));
+        body.min.y = bar.bottom();
+        find_bar(ui, ed, ide, bar);
+    }
+    let crumbs = Rect::from_min_max(pos2(rect.left(), rect.bottom() - CRUMBS), rect.max);
+    body.max.y = crumbs.top();
+    breadcrumbs(ui, ed, crumbs);
+    widgets::area(ui, "text", body, |ui| text_area(ui, ed, ide, body));
+}
+
+fn text_area(ui: &mut Ui, ed: &mut Editor, ide: &mut Ide, body: Rect) {
+    let p = theme::p();
+    let id = Id::unique(("editor", &ed.path));
+    let size = ide.settings.font_size;
+    let font = theme::mono(size);
+    let digits = ed.buffer.len_lines().to_string().len().max(3) as f32;
+    let cw = ui.fonts_mut(|f| f.glyph_width(&font, '0'));
+    let numbers = if ide.settings.line_numbers {
+        digits * cw + 30.0
+    } else {
+        16.0
+    };
+    let gutter = numbers + 20.0;
+    let m = Metrics {
+        row: (size * ide.settings.line_height).round(),
+        size,
+        gutter,
+        text: Rect::from_min_max(pos2(body.left() + gutter, body.top() + 6.0), body.max),
+    };
+    let r = ui.interact(body, id, Sense::click_and_drag());
+    if ide.focus_editor {
+        ide.focus_editor = false;
+        r.request_focus();
+    }
+    let focused = r.has_focus();
+    if focused {
+        ui.memory_mut(|mem| {
+            mem.set_focus_lock_filter(
+                id,
+                EventFilter {
+                    tab: true,
+                    horizontal_arrows: true,
+                    vertical_arrows: true,
+                    escape: true,
+                },
+            );
+        });
+        keyboard(ui, ed, ide);
+    }
+
+    // Which lines are on the screen.
+    let hidden = ed.hidden();
+    let gone: usize = hidden.iter().map(ExactSizeIterator::len).sum();
+    let rows = ed.buffer.len_lines() - gone;
+    let line_of = |row: usize| {
+        let mut l = row;
+        for h in &hidden {
+            if l >= h.start {
+                l += h.len();
+            }
+        }
+        l
+    };
+    let row_of = |line: usize| {
+        line - hidden
+            .iter()
+            .map(|h| h.end.min(line).saturating_sub(h.start.min(line)))
+            .sum::<usize>()
+    };
+    let view = m.text.height();
+    let most = (rows as f32 * m.row - view * 0.5).max(0.0);
+
+    if r.contains_pointer() || ui.rect_contains_pointer(body) {
+        let d = ui.input(egui::InputState::smooth_scroll_delta);
+        let shift = ui.input(|i| i.modifiers.shift);
+        if d != egui::Vec2::ZERO {
+            let d = if shift && d.x == 0.0 { vec2(d.y, 0.0) } else { d };
+            ed.scroll -= d;
+            ed.scroll_to = None;
+        }
+    }
+    if ed.reveal {
+        ed.reveal = false;
+        let (line, col) = ed.buffer.line_col(ed.carets.primary().head);
+        let y = row_of(line) as f32 * m.row;
+        let mut to = ed.scroll;
+        let far = y < ed.scroll.y - view || y > ed.scroll.y + view * 2.0;
+        if far {
+            to.y = y - view * 0.4;
+        } else if y < to.y + m.row {
+            to.y = y - m.row;
+        } else if y + m.row * 2.5 > to.y + view {
+            to.y = y + m.row * 2.5 - view;
+        }
+        let x = col as f32 * cw;
+        if x < to.x + cw * 2.0 {
+            to.x = x - cw * 8.0;
+        } else if x + cw * 4.0 > to.x + m.text.width() {
+            to.x = x + cw * 12.0 - m.text.width();
+        }
+        ed.scroll = to;
+    }
+    ed.scroll.y = ed.scroll.y.clamp(0.0, most);
+    ed.scroll.x = ed.scroll.x.max(0.0);
+    let first = (ed.scroll.y / m.row) as usize;
+    let last = (((ed.scroll.y + view) / m.row) as usize + 1).min(rows);
+    let lines: Vec<usize> = (first..last).map(line_of).collect();
+    let (from, to) = (lines.first().copied().unwrap_or(0), lines.last().copied().unwrap_or(0));
+    ed.visible = from..to + 1;
+
+    color_tokens(ed, from, to);
+    let rows: Vec<(usize, Line)> = lines
+        .iter()
+        .enumerate()
+        .map(|(i, &l)| {
+            let y = m.text.top() + (first + i) as f32 * m.row - ed.scroll.y;
+            (l, line(ui, ed, l, y.round(), &m))
+        })
+        .collect();
+    let left = m.text.left() - ed.scroll.x;
+    let widest = rows.iter().map(|(_, l)| l.galley.size().x).fold(0.0, f32::max);
+    ed.scroll.x = ed
+        .scroll
+        .x
+        .min((widest + cw * 8.0 - m.text.width()).max(ed.scroll.x - 1.0).max(0.0));
+    let at = |line: usize, col: usize, after: bool| {
+        let l = rows.iter().find(|r| r.0 == line)?;
+        Some(pos2(left + l.1.x(col, after), l.1.y))
+    };
+
+    // ---- grounds -----------------------------------------------------------
+    let clip = Rect::from_min_max(pos2(m.text.left() - 2.0, body.top()), body.max);
+    let painter = ui.painter().with_clip_rect(clip.intersect(ui.clip_rect()));
+    let caret_line = ed.line();
+    let full = |y: f32| Rect::from_min_size(pos2(body.left(), y), vec2(body.width(), m.row));
+    let stopped = ide.debug.line_in(&ed.path);
+    for (l, line) in &rows {
+        if stopped == Some(*l) {
+            ui.painter()
+                .rect_filled(full(line.y), 0.0, theme::mix(p.editor, p.accent, 0.35));
+        } else if *l == caret_line && ed.carets.count() == 1 {
+            ui.painter().rect_filled(full(line.y), 0.0, p.caret_line);
+        }
+    }
+    let paint_range = |start: usize, end: usize, c: Color32, round: f32| {
+        let ((l0, c0), (l1, c1)) = (ed.buffer.line_col(start), ed.buffer.line_col(end));
+        for (l, line) in rows.iter().filter(|r| (l0..=l1).contains(&r.0)) {
+            let x0 = if *l == l0 { line.x(c0, true) } else { 0.0 };
+            let x1 = if *l == l1 {
+                line.x(c1, false).max(x0)
+            } else {
+                line.galley.size().x + cw * 0.6
+            };
+            if x1 > x0 {
+                let q = Rect::from_min_max(pos2(left + x0, line.y), pos2(left + x1, line.y + m.row));
+                painter.rect_filled(q, round, c);
+            }
+        }
+    };
+    let (seen_from, seen_to) = (ed.buffer.pos(from, 0), ed.buffer.pos(to, usize::MAX));
+    if ed.find.open {
+        let start = ed.find.hits.partition_point(|h| h.end < seen_from);
+        for h in ed.find.hits[start..].iter().take_while(|h| h.start <= seen_to) {
+            paint_range(h.start, h.end, p.found, 2.0);
+        }
+    }
+    let main = ed.carets.primary();
+    if !main.has_selection()
+        && let Some((a, b)) = ops::matching_bracket(&ed.buffer, main.head)
+    {
+        for i in [a, b] {
+            paint_range(i, i + 1, theme::mix(p.editor, p.text, 0.2), 2.0);
+        }
+    }
+    for c in ed.carets.iter().filter(|c| c.has_selection()) {
+        paint_range(c.range().start, c.range().end, p.text_selection, 0.0);
+    }
+    if ide.settings.indent_guides {
+        guides(&painter, ed, &rows, left, cw, m.row);
+    }
+
+    // ---- text --------------------------------------------------------------
+    for (l, line) in &rows {
+        for (at, n) in &line.hints {
+            let x0 = line
+                .galley
+                .pos_from_cursor(CCursor::new(CharIndex(hint_index(line, *at))))
+                .left();
+            let x1 = line
+                .galley
+                .pos_from_cursor(CCursor::new(CharIndex(hint_index(line, *at) + n)))
+                .left();
+            let q = Rect::from_min_max(
+                pos2(left + x0 + 1.0, line.y + 2.0),
+                pos2(left + x1 - 1.0, line.y + m.row - 2.0),
+            );
+            painter.rect_filled(q, 4.0, p.hint_ground);
+        }
+        let y = line.y + (m.row - line.galley.size().y) / 2.0;
+        painter.galley(pos2(left, y), line.galley.clone(), p.text);
+        if ed.folded.contains(l) {
+            let x = left + line.galley.size().x + 6.0;
+            let q = Rect::from_min_size(pos2(x, line.y + 3.0), vec2(cw * 3.0 + 6.0, m.row - 6.0));
+            painter.rect_filled(q, 4.0, p.selected_idle);
+            painter.text(
+                q.center() - vec2(0.0, 2.0),
+                Align2::CENTER_CENTER,
+                "…",
+                font.clone(),
+                p.dim,
+            );
+            if ui.interact(q, id.with(("fold", l)), Sense::click()).clicked() {
+                ed.toggle_fold(*l);
+                return;
+            }
+        }
+    }
+    squiggles(&painter, ed, &rows, left, m.row);
+
+    // ---- carets ------------------------------------------------------------
+    let since = ed.blink.elapsed().as_millis();
+    let on = focused && (since / 530).is_multiple_of(2);
+    if focused {
+        ui.request_repaint_after(Duration::from_millis(530 - (since % 530) as u64));
+    }
+    for c in ed.carets.iter() {
+        let (l, col) = ed.buffer.line_col(c.head);
+        if let Some(q) = at(l, col, false).filter(|_| on || !focused) {
+            let color = if focused { p.text } else { p.faint };
+            painter.vline(q.x.round() + 0.5, q.y..=q.y + m.row, Stroke::new(1.6, color));
+        }
+    }
+    let (l, col) = ed.buffer.line_col(main.head);
+    let caret = at(l, col, false);
+    if let (true, Some(q)) = (focused, caret) {
+        ui.output_mut(|o| {
+            o.ime = Some(egui::output::IMEOutput {
+                purpose: egui::IMEPurpose::Normal,
+                rect: body,
+                cursor_rect: Rect::from_min_size(q, vec2(1.0, m.row)),
+                should_interrupt_composition: false,
+            });
+        });
+    }
+
+    // ---- gutter ------------------------------------------------------------
+    gutter_marks(ui, ed, ide, &rows, &m, body, caret_line);
+
+    // ---- mouse -------------------------------------------------------------
+    let hit = |q: Pos2| -> Option<usize> {
+        let row = (((q.y - m.text.top() + ed.scroll.y) / m.row).max(0.0) as usize).min(rows_total(ed, gone) - 1);
+        let l = line_of(row);
+        let col = match rows.iter().find(|r| r.0 == l) {
+            Some((_, line)) => line.col(q.x - left),
+            None => 0,
+        };
+        Some(ed.buffer.pos(l, col))
+    };
+    let pointer = ui.input(|i| i.pointer.interact_pos());
+    let hovered = ui
+        .input(|i| i.pointer.hover_pos())
+        .filter(|q| r.hovered() && q.x > m.text.left() - 4.0);
+    if hovered.is_some() {
+        let link = ui.input(|i| i.modifiers.command) && !r.dragged();
+        ui.set_cursor_icon(if link {
+            CursorIcon::PointingHand
+        } else {
+            CursorIcon::Text
+        });
+    }
+    let target = pointer.and_then(hit);
+    let over = hovered.and_then(|q| hit(q).map(|h| (h, q)));
+    mouse(ui, ed, ide, &r, target, pointer, &m, body);
+
+    let bar = scroll_bars(ui, ed, id, body, &m, rows_total(ed, gone), most, widest);
+    corner(ui, ed, ide, body, bar);
+    hover(ui, ed, ide, over, &rows, left, m.row);
+    if let Some(q) = caret {
+        popups(ui, ed, ide, q, m.row, cw, focused);
+    }
+    menu(&r, ed, ide);
+}
+
+fn rows_total(ed: &Editor, gone: usize) -> usize {
+    (ed.buffer.len_lines() - gone).max(1)
+}
+
+fn hint_index(line: &Line, at: usize) -> usize {
+    at + line.hints.iter().filter(|h| h.0 < at).map(|h| h.1).sum::<usize>()
+}
+
+fn color_tokens(ed: &mut Editor, from: usize, to: usize) {
+    let Some(s) = &ed.syntax else { return };
+    let rope = ed.buffer.rope();
+    let start = rope.line_to_byte(from);
+    let end = rope.line_to_byte((to + 1).min(rope.len_lines())).min(start + 400_000);
+    let v = ed.buffer.version();
+    if !ed.tokens.as_ref().is_some_and(|t| t.0 == v && t.1 == (start..end)) {
+        ed.tokens = Some((v, start..end, s.tokens(rope, start..end)));
+    }
+}
+
+fn line(ui: &Ui, ed: &Editor, l: usize, y: f32, m: &Metrics) -> Line {
+    let p = theme::p();
+    let rope = ed.buffer.rope();
+    let mut text = ed.buffer.line_text(l);
+    if text.len() > MAX_LINE {
+        text = text.chars().take(MAX_LINE).collect();
+    }
+    let base = rope.line_to_byte(l);
+    let mut hints: Vec<(usize, String)> = Vec::new();
+    for h in ed.hints.iter().filter(|h| h.pos.line == l) {
+        let col = h.pos.at(&ed.buffer) - rope.line_to_char(l);
+        let byte = text.char_indices().nth(col).map_or(text.len(), |c| c.0);
+        let label: String = h.label.trim().chars().take(40).collect();
+        hints.push((byte, format!(" {label} ")));
+    }
+    hints.sort_by_key(|h| h.0);
+    let unused: Vec<_> = ed
+        .all_problems()
+        .filter(|d| d.unused && d.range.start.line <= l && l <= d.range.end.line)
+        .map(|d| {
+            let s = rope.char_to_byte(d.range.start.at(&ed.buffer)).saturating_sub(base);
+            let e = rope.char_to_byte(d.range.end.at(&ed.buffer)).saturating_sub(base);
+            s..e
+        })
+        .collect();
+    let mut job = LayoutJob::default();
+    job.wrap.max_width = f32::INFINITY;
+    let format = |t: Token, faded: bool| {
+        let mut c = theme::token(t);
+        if faded {
+            c = theme::mix(c, p.editor, 0.45);
+        }
+        let mut f = TextFormat::simple(theme::mono(m.size), c);
+        f.italics = t == Token::Emphasis;
+        if t == Token::Link {
+            f.underline = Stroke::new(1.0, c);
+        }
+        f
+    };
+    // Pieces between every change of colour, hint and faded part.
+    let mut cuts: Vec<usize> = vec![0, text.len()];
+    let tokens: &[_] = ed.tokens.as_ref().map(|t| t.2.as_slice()).unwrap_or_default();
+    let first = tokens.partition_point(|t| t.0.end <= base);
+    let mine: Vec<_> = tokens[first..]
+        .iter()
+        .take_while(|t| t.0.start < base + text.len())
+        .collect();
+    cuts.extend(mine.iter().map(|t| t.0.start.saturating_sub(base)));
+    cuts.extend(hints.iter().map(|h| h.0));
+    cuts.extend(unused.iter().flat_map(|u| [u.start, u.end]));
+    cuts.retain(|c| *c <= text.len() && text.is_char_boundary(*c));
+    cuts.sort_unstable();
+    cuts.dedup();
+    let mut placed = Vec::new();
+    let mut col = 0;
+    let mut next_hint = hints.into_iter().peekable();
+    for (i, &c) in cuts.iter().enumerate() {
+        while let Some((_, label)) = next_hint.next_if(|h| h.0 == c) {
+            placed.push((col, label.chars().count()));
+            job.append(&label, 0.0, TextFormat::simple(theme::mono(m.size * 0.86), p.dim));
+        }
+        let Some(&end) = cuts.get(i + 1) else { break };
+        let t = mine
+            .iter()
+            .find(|t| t.0.start <= base + c && base + c < t.0.end)
+            .map_or(Token::Text, |t| t.1);
+        let piece = &text[c..end];
+        col += piece.chars().count();
+        job.append(piece, 0.0, format(t, unused.iter().any(|u| u.contains(&c))));
+    }
+    if job.text.is_empty() {
+        job.append("", 0.0, format(Token::Text, false));
+    }
+    Line {
+        galley: ui.painter().layout_job(job),
+        hints: placed,
+        y,
+    }
+}
+
+fn guides(painter: &egui::Painter, ed: &Editor, rows: &[(usize, Line)], left: f32, cw: f32, row: f32) {
+    let step = if ed.rules.indent == "\t" {
+        4
+    } else {
+        ed.rules.indent.len().max(1)
+    };
+    let mut depth = 0;
+    for (l, line) in rows {
+        let text = ed.buffer.line_text(*l);
+        let n: usize = text
+            .chars()
+            .take_while(|c| c.is_whitespace())
+            .map(|c| if c == '\t' { 4 } else { 1 })
+            .sum();
+        // Empty lines keep the guides of the line above.
+        if !text.trim().is_empty() {
+            depth = n;
+        }
+        for i in (step..depth).step_by(step) {
+            let x = (left + i as f32 * cw).round() + 0.5;
+            painter.vline(x, line.y..=line.y + row, Stroke::new(1.0, theme::p().guide));
+        }
+    }
+}
+
+fn squiggles(painter: &egui::Painter, ed: &Editor, rows: &[(usize, Line)], left: f32, row: f32) {
+    for d in ed
+        .all_problems()
+        .filter(|d| !d.unused || d.severity <= Severity::Warning)
+    {
+        if d.severity == Severity::Hint {
+            continue;
+        }
+        for (l, line) in rows {
+            if *l < d.range.start.line || *l > d.range.end.line {
+                continue;
+            }
+            let base = ed.buffer.pos(*l, 0);
+            let c0 = if *l == d.range.start.line {
+                d.range.start.at(&ed.buffer) - base
+            } else {
+                0
+            };
+            let c1 = if *l == d.range.end.line {
+                d.range.end.at(&ed.buffer) - base
+            } else {
+                ed.buffer.line_len(*l)
+            };
+            let (x0, mut x1) = (left + line.x(c0, true), left + line.x(c1.max(c0), false));
+            x1 = x1.max(x0 + 7.0);
+            let y = line.y + row - 3.5;
+            let mut pts = Vec::new();
+            let mut x = x0;
+            let mut up = false;
+            while x <= x1 {
+                pts.push(pos2(x, if up { y - 2.0 } else { y }));
+                up = !up;
+                x += 2.5;
+            }
+            painter.add(Shape::line(pts, Stroke::new(1.1, code::color(d.severity))));
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn gutter_marks(
+    ui: &mut Ui,
+    ed: &mut Editor,
+    ide: &mut Ide,
+    rows: &[(usize, Line)],
+    m: &Metrics,
+    body: Rect,
+    caret_line: usize,
+) {
+    let p = theme::p();
+    let id = ui.scope_id().with("gutter");
+    let gutter = Rect::from_min_max(body.min, pos2(m.text.left() - 4.0, body.bottom()));
+    let r = ui.interact(gutter, id, Sense::click());
+    let over = ui
+        .input(|i| i.pointer.hover_pos())
+        .filter(|q| gutter.contains(*q) && r.hovered());
+    let fold_x = m.text.left() - 13.0;
+    let mark_x = m.text.left() - 4.0;
+    let can_debug = ide.registry.run_types.iter().any(|t| t.debugs());
+    let mut fold = None;
+    for (l, line) in rows {
+        let c = pos2(body.left() + m.gutter - 28.0, line.y + m.row / 2.0);
+        let on_line = over.is_some_and(|q| q.y >= line.y && q.y < line.y + m.row);
+        let breakpoint = ide.debug.has(&ed.path, *l);
+        if breakpoint {
+            ui.painter().circle_filled(c - vec2(5.0, 0.0), 6.0, p.red);
+        } else if ide.bookmarks.iter().any(|b| b.1 == *l && b.0 == ed.path) {
+            icons::mono(ui.painter(), "bookmark", c - vec2(5.0, 0.0), 14.0, p.link);
+        } else if on_line && can_debug && over.is_some_and(|q| q.x < fold_x - 8.0) {
+            ui.painter()
+                .circle_filled(c - vec2(5.0, 0.0), 6.0, p.red.gamma_multiply(0.4));
+        } else if ide.settings.line_numbers {
+            let color = if *l == caret_line { p.text } else { p.line_number };
+            ui.painter()
+                .text(c, Align2::RIGHT_CENTER, (l + 1).to_string(), theme::mono(m.size), color);
+        }
+        if ed.folds.contains_key(l) && (over.is_some() || ed.folded.contains(l)) {
+            let icon = if ed.folded.contains(l) {
+                "chevron-right"
+            } else {
+                "chevron-down"
+            };
+            let near = on_line && over.is_some_and(|q| q.x >= fold_x - 8.0);
+            icons::mono(
+                ui.painter(),
+                icon,
+                pos2(fold_x, c.y),
+                14.0,
+                if near { p.text } else { p.faint },
+            );
+            if near && r.clicked() {
+                fold = Some(*l);
+            }
+        }
+        if let Some(k) = ed.marks.get(l) {
+            let (color, y0, y1) = match k {
+                LineMark::Added => (p.green, line.y, line.y + m.row),
+                LineMark::Changed => (p.blue, line.y, line.y + m.row),
+                LineMark::Removed => (p.faint, line.y - 2.0, line.y + 2.0),
+            };
+            ui.painter().rect_filled(
+                Rect::from_min_max(pos2(mark_x - 1.0, y0), pos2(mark_x + 2.0, y1)),
+                1.0,
+                color,
+            );
+        }
+        if on_line && r.clicked() && over.is_some_and(|q| q.x < fold_x - 8.0) && can_debug {
+            ide.debug.toggle(&ed.path, *l);
+        }
+    }
+    if let Some(l) = fold {
+        ed.toggle_fold(l);
+    }
+    let line = r
+        .interact_pointer_pos()
+        .and_then(|q| rows.iter().find(|(_, l)| q.y >= l.y && q.y < l.y + m.row))
+        .map(|r| r.0);
+    if r.secondary_clicked()
+        && let Some(l) = line
+    {
+        ed.go_to(ed.buffer.pos(l, 0));
+        ed.reveal = false;
+    }
+    r.context_menu(|ui| {
+        let l = ed.line();
+        if widgets::menu_item(ui, "bookmark", "Toggle Bookmark", &ide.keys_of("bookmark"), true).clicked() {
+            match ide.bookmarks.iter().position(|b| b.0 == ed.path && b.1 == l) {
+                Some(i) => drop(ide.bookmarks.remove(i)),
+                None => ide.bookmarks.push((ed.path.clone(), l)),
+            }
+            ui.close();
+        }
+        if can_debug && widgets::menu_item(ui, "", "Toggle Breakpoint", &ide.keys_of("breakpoint"), true).clicked() {
+            ide.debug.toggle(&ed.path, l);
+            ui.close();
+        }
+        if let Some((_, old)) = ed.hunk_at(l) {
+            widgets::menu_line(ui);
+            if widgets::menu_item(ui, "refresh", "Put Back the Committed Lines", "", true).clicked() {
+                let s = ide.syntaxes.clone();
+                ed.revert_hunk(l, &s);
+                ui.close();
+            }
+            if !old.is_empty() && widgets::menu_item(ui, "copy", "Copy the Committed Lines", "", true).clicked() {
+                ui.copy_text(old);
+                ui.close();
+            }
+        }
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn mouse(
+    ui: &Ui,
+    ed: &mut Editor,
+    ide: &mut Ide,
+    r: &Response,
+    target: Option<usize>,
+    pointer: Option<Pos2>,
+    m: &Metrics,
+    body: Rect,
+) {
+    let Some(pos) = target else { return };
+    let mods = ui.input(|i| i.modifiers);
+    let in_text = pointer.is_some_and(|q| q.x > m.text.left() - 4.0 && q.x < body.right() - 10.0);
+    if r.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_pressed()) && in_text {
+        r.request_focus();
+        if mods.command {
+            ed.moves(|_, c| *c = Carets::one(Caret::at(pos)));
+            ed.reveal = false;
+            code::jump(ide, ed);
+        } else if mods.alt {
+            ed.moves(|_, c| c.add(Caret::at(pos)));
+        } else if mods.shift {
+            ed.moves(|_, c| *c = Carets::one(Caret::select(c.primary().anchor, pos)));
+        } else {
+            ed.moves(|_, c| *c = Carets::one(Caret::at(pos)));
+        }
+        ed.reveal = false;
+    }
+    if r.double_clicked() && in_text {
+        ed.moves(|b, c| {
+            let w = ops::word_at(b, pos);
+            let w = if w.is_empty() {
+                pos..(pos + 1).min(b.rope().len_chars())
+            } else {
+                w
+            };
+            *c = Carets::one(Caret::select(w.start, w.end));
+        });
+        ed.reveal = false;
+    } else if r.triple_clicked() && in_text {
+        ed.moves(|b, c| {
+            let l = b.line_col(pos).0;
+            let end = if l + 1 < b.len_lines() {
+                b.pos(l + 1, 0)
+            } else {
+                b.rope().len_chars()
+            };
+            *c = Carets::one(Caret::select(b.pos(l, 0), end));
+        });
+        ed.reveal = false;
+    } else if r.dragged_by(egui::PointerButton::Primary) && !mods.command && r.has_focus() {
+        let moved = ui.input(|i| i.pointer.delta() != egui::Vec2::ZERO);
+        let edge = pointer.map_or(0.0, |q| {
+            if q.y < body.top() {
+                q.y - body.top()
+            } else if q.y > body.bottom() {
+                q.y - body.bottom()
+            } else {
+                0.0
+            }
+        });
+        if edge != 0.0 {
+            ed.scroll.y += edge * 0.25;
+            ui.request_repaint();
+        }
+        if moved || edge != 0.0 {
+            let c = ed.carets.primary();
+            ed.moves(|_, all| *all = Carets::one(Caret::select(c.anchor, pos)));
+            ed.reveal = false;
+        }
+    }
+    if r.secondary_clicked() && in_text && !ed.carets.iter().any(|c| c.range().contains(&pos)) {
+        ed.moves(|_, c| *c = Carets::one(Caret::at(pos)));
+        ed.reveal = false;
+        r.request_focus();
+    }
+}
+
+fn keyboard(ui: &Ui, ed: &mut Editor, ide: &mut Ide) {
+    let s = ide.syntaxes.clone();
+    let events = ui.input(|i| i.events.clone());
+    let page = ed.page();
+    for e in events {
+        match e {
+            Event::Text(t) if !t.is_empty() => {
+                if ui.input(|i| i.modifiers.command && !i.modifiers.alt) {
+                    continue;
+                }
+                ed.fixes = None;
+                ed.type_text(&t, &s);
+                if let Some(ch) = ed.typed.take() {
+                    code::typed(ide, ed, ch);
+                }
+            }
+            Event::Ime(ImeEvent::Commit(t)) => ed.type_text(&t, &s),
+            Event::Copy => ui.copy_text(ops::copy_text(&ed.buffer, &ed.carets)),
+            Event::Cut => {
+                let mut text = String::new();
+                ed.edit(&s, |b, c, _| text = ops::cut(b, c));
+                ui.copy_text(text);
+            }
+            Event::Paste(t) => ed.edit(&s, |b, c, _| ops::paste(b, c, &t)),
+            Event::Key {
+                key,
+                pressed: true,
+                modifiers,
+                ..
+            } => press(ed, ide, key, modifiers, page),
+            _ => {}
+        }
+    }
+}
+
+fn press(ed: &mut Editor, ide: &mut Ide, key: Key, m: Modifiers, page: usize) {
+    let s = ide.syntaxes.clone();
+    if m.alt && !m.command {
+        return;
+    }
+    if ed.fixes.is_some() {
+        let n = ed.fixes.as_ref().map_or(0, Vec::len);
+        match key {
+            Key::ArrowDown if n > 0 => return ed.fix_at = (ed.fix_at + 1) % n,
+            Key::ArrowUp if n > 0 => return ed.fix_at = (ed.fix_at + n - 1) % n,
+            Key::Enter => {
+                let f = ed.fixes.take().and_then(|f| f.into_iter().nth(ed.fix_at));
+                if let Some(f) = f {
+                    ide.jobs.post().send(move |ide| code::choose_fix(ide, &f.1));
+                }
+                return;
+            }
+            Key::Escape => return ed.fixes = None,
+            _ => {}
+        }
+    }
+    if let Some(c) = &mut ed.completing {
+        let n = c.shown.len().max(1);
+        match key {
+            Key::ArrowDown => return c.at = (c.at + 1) % n,
+            Key::ArrowUp => return c.at = (c.at + n - 1) % n,
+            Key::PageDown => return c.at = (c.at + 8).min(n - 1),
+            Key::PageUp => return c.at = c.at.saturating_sub(8),
+            Key::Enter | Key::Tab if !m.shift => return code::accept(ide, ed),
+            Key::Escape => return ed.completing = None,
+            _ => {}
+        }
+    }
+    let word = m.command;
+    let go = |ed: &mut Editor, x: Motion| ed.moves(|b, c| ops::move_carets(b, c, x, m.shift));
+    match key {
+        Key::ArrowLeft => go(ed, if word { Motion::WordLeft } else { Motion::Left }),
+        Key::ArrowRight => go(ed, if word { Motion::WordRight } else { Motion::Right }),
+        Key::ArrowUp if word => ed.scroll.y -= 40.0,
+        Key::ArrowDown if word => ed.scroll.y += 40.0,
+        Key::ArrowUp => go(ed, Motion::Up(1)),
+        Key::ArrowDown => go(ed, Motion::Down(1)),
+        Key::PageUp => go(ed, Motion::Up(page)),
+        Key::PageDown => go(ed, Motion::Down(page)),
+        Key::Home => go(ed, if word { Motion::DocStart } else { Motion::LineStart }),
+        Key::End => go(ed, if word { Motion::DocEnd } else { Motion::LineEnd }),
+        Key::Enter if m.shift => {
+            ed.moves(|b, c| ops::move_carets(b, c, Motion::LineEnd, false));
+            ed.edit(&s, ops::newline);
+        }
+        Key::Enter => {
+            ed.completing = None;
+            ed.edit(&s, ops::newline);
+        }
+        Key::Tab if m.shift => ed.edit(&s, ops::unindent),
+        Key::Tab => {
+            if !ed.expand(&s) {
+                ed.edit(&s, ops::indent);
+            }
+        }
+        Key::Backspace => {
+            ed.edit(&s, |b, c, r| {
+                if word {
+                    ops::delete_word(b, c, true)
+                } else {
+                    ops::backspace(b, c, r)
+                }
+            });
+            if let Some(mut c) = ed.completing.take() {
+                let head = ed.carets.primary().head;
+                if head > c.start {
+                    code::rank(ed, &mut c);
+                    ed.completing = (!c.shown.is_empty()).then_some(c);
+                }
+            }
+        }
+        Key::Delete => {
+            ed.completing = None;
+            ed.edit(&s, |b, c, _| {
+                if word {
+                    ops::delete_word(b, c, false)
+                } else {
+                    ops::delete(b, c)
+                }
+            });
+        }
+        Key::Escape => {
+            if ed.signature.take().is_some() {
+            } else if ed.carets.count() > 1 || ed.carets.primary().has_selection() {
+                ed.moves(|_, c| *c = Carets::one(Caret::at(c.primary().head)));
+            } else {
+                ed.find.open = false;
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The bar at the right with the marks of problems. Returns its rectangle.
+#[allow(clippy::too_many_arguments)]
+fn scroll_bars(
+    ui: &mut Ui,
+    ed: &mut Editor,
+    id: Id,
+    body: Rect,
+    m: &Metrics,
+    rows: usize,
+    most: f32,
+    widest: f32,
+) -> Rect {
+    let p = theme::p();
+    let bar = Rect::from_min_max(pos2(body.right() - 12.0, body.top()), body.max);
+    let total = most + m.text.height();
+    let r = ui.interact(bar, id.with("bar"), Sense::click_and_drag());
+    for d in ed.all_problems().filter(|d| d.severity <= Severity::Warning) {
+        let y = bar.top() + (d.range.start.line as f32 / rows as f32) * bar.height();
+        let q = Rect::from_min_size(pos2(bar.right() - 6.0, y), vec2(5.0, 2.5));
+        ui.painter().rect_filled(q, 1.0, code::color(d.severity));
+    }
+    if most > 0.0 {
+        let h = (m.text.height() / total * bar.height()).max(28.0);
+        let y = bar.top() + ed.scroll.y / most * (bar.height() - h);
+        if let Some(q) = r
+            .interact_pointer_pos()
+            .filter(|_| r.dragged() || r.is_pointer_button_down_on())
+        {
+            let t = (q.y - bar.top() - h / 2.0) / (bar.height() - h).max(1.0);
+            ed.scroll.y = t.clamp(0.0, 1.0) * most;
+            ed.scroll_to = None;
+        }
+        let strong = r.hovered() || r.dragged();
+        if strong || ui.rect_contains_pointer(body) {
+            let q = Rect::from_min_size(pos2(bar.right() - 9.0, y), vec2(6.0, h));
+            ui.painter()
+                .rect_filled(q, 3.0, p.scroll.gamma_multiply(if strong { 0.8 } else { 0.35 }));
+        }
+    }
+    let over = widest + 60.0 - m.text.width();
+    if over > 0.0 {
+        let low = Rect::from_min_max(
+            pos2(m.text.left(), body.bottom() - 10.0),
+            pos2(bar.left(), body.bottom()),
+        );
+        let r = ui.interact(low, id.with("low"), Sense::click_and_drag());
+        let w = (m.text.width() / (m.text.width() + over) * low.width()).max(28.0);
+        let x = low.left() + (ed.scroll.x / over).min(1.0) * (low.width() - w);
+        if r.dragged() {
+            ed.scroll.x = (ed.scroll.x + r.drag_delta().x * over / (low.width() - w).max(1.0)).clamp(0.0, over);
+        }
+        if r.hovered() || r.dragged() {
+            ui.painter().rect_filled(
+                Rect::from_min_size(pos2(x, low.top() + 2.0), vec2(w, 6.0)),
+                3.0,
+                p.scroll.gamma_multiply(0.7),
+            );
+        }
+    }
+    bar
+}
+
+/// The buttons of plugins at the top right, while the mouse is near.
+fn corner(ui: &mut Ui, ed: &Editor, ide: &mut Ide, body: Rect, bar: Rect) {
+    let near = Rect::from_min_max(
+        pos2(body.right() - 260.0, body.top()),
+        pos2(body.right(), body.top() + 90.0),
+    );
+    if !ui.rect_contains_pointer(near) {
+        return;
+    }
+    let mut right = bar.left() - 8.0;
+    for c in ide.corners.clone() {
+        if !(c.shows)(ide, &ed.path) {
+            continue;
+        }
+        let w = (c.width)(ide) + 12.0;
+        let q = Rect::from_min_size(pos2(right - w, body.top() + 8.0), vec2(w, 36.0));
+        Area::new(ui.scope_id().with(("corner", w as i32)))
+            .order(Order::Middle)
+            .fixed_pos(q.min)
+            .show(ui.ctx(), |ui| {
+                widgets::popup_frame().inner_margin(4).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        (c.ui)(ui, ide, &ed.path);
+                    });
+                });
+            });
+        right = q.left() - 8.0;
+    }
+}
+
+fn hover(
+    ui: &mut Ui,
+    ed: &mut Editor,
+    ide: &mut Ide,
+    over: Option<(usize, Pos2)>,
+    rows: &[(usize, Line)],
+    left: f32,
+    row: f32,
+) {
+    let id = Id::unique("editor hover");
+    let inside = ui.memory(|m| m.area_rect(id)).is_some_and(|r| {
+        ui.input(|i| i.pointer.hover_pos())
+            .is_some_and(|q| r.expand(4.0).contains(q))
+    });
+    let shown = ed.hover.asked && (!ed.hover.text.is_empty() || !ed.problems_at(ed.hover.pos).is_empty());
+    if !(inside && shown) {
+        let Some((pos, q)) =
+            over.filter(|_| ed.completing.is_none() && ed.fixes.is_none() && !ui.input(|i| i.pointer.any_down()))
+        else {
+            ed.hover = super::Hover::default();
+            return;
+        };
+        // Only over text, not in the empty space behind it.
+        let (l, _) = ed.buffer.line_col(pos);
+        let on_text = rows
+            .iter()
+            .find(|r| r.0 == l)
+            .is_some_and(|(_, line)| q.x < left + line.galley.size().x + 2.0 && q.y >= line.y && q.y <= line.y + row);
+        let word = ops::word_at(&ed.buffer, pos);
+        let pos = if word.is_empty() { pos } else { word.start };
+        if !on_text || pos != ed.hover.pos || ed.hover.since.is_none() {
+            ed.hover = super::Hover {
+                pos,
+                since: on_text.then(Instant::now),
+                ..super::Hover::default()
+            };
+        }
+    }
+    let Some(since) = ed.hover.since else { return };
+    if since.elapsed() < Duration::from_millis(420) {
+        ui.request_repaint_after(Duration::from_millis(430));
+        return;
+    }
+    if !ed.hover.asked {
+        ed.hover.asked = true;
+        let pos = ed.hover.pos;
+        code::hover(ide, ed, pos);
+    }
+    let problems: Vec<_> = ed.problems_at(ed.hover.pos).into_iter().cloned().collect();
+    if problems.is_empty() && ed.hover.text.is_empty() {
+        return;
+    }
+    let (l, col) = ed.buffer.line_col(ed.hover.pos);
+    let Some((_, line)) = rows.iter().find(|r| r.0 == l) else {
+        return;
+    };
+    let at = pos2(left + line.x(col, true), line.y + row + 3.0);
+    let p = theme::p();
+    let text = ed.hover.text.clone();
+    Area::new(id)
+        .order(Order::Tooltip)
+        .fixed_pos(at)
+        .constrain(true)
+        .show(ui.ctx(), |ui| {
+            widgets::popup_frame().inner_margin(10).show(ui, |ui| {
+                ui.set_max_width(560.0);
+                for (i, d) in problems.iter().enumerate() {
+                    if i > 0 {
+                        ui.add_space(2.0);
+                    }
+                    ui.horizontal(|ui| {
+                        let icon = if d.severity == Severity::Error {
+                            "error"
+                        } else {
+                            "warning"
+                        };
+                        let (q, _) = ui.allocate_exact_size(vec2(16.0, 18.0), Sense::hover());
+                        icons::color(ui.painter(), icon, q.center(), 16.0, code::color(d.severity));
+                        ui.add(egui::Label::new(d.message.lines().take(8).collect::<Vec<_>>().join("\n")).wrap());
+                    });
+                }
+                if !problems.is_empty() {
+                    ui.horizontal(|ui| {
+                        ui.add_space(24.0);
+                        if widgets::link(ui, "Show fixes").clicked() {
+                            let pos = ed.hover.pos;
+                            ed.go_to(pos);
+                            ide.jobs.post().send(code::fixes);
+                            ed.hover = super::Hover::default();
+                        }
+                        ui.label(egui::RichText::new(ide.keys_of("fixes")).color(p.dim));
+                    });
+                }
+                if !text.is_empty() {
+                    if !problems.is_empty() {
+                        ui.separator();
+                    }
+                    egui::ScrollArea::vertical()
+                        .max_height(280.0)
+                        .show(ui, |ui| markdown::show(ui, &text));
+                }
+            });
+        });
+}
+
+/// Completion, parameter info and fixes at the caret.
+fn popups(ui: &mut Ui, ed: &mut Editor, ide: &mut Ide, caret: Pos2, row: f32, cw: f32, focused: bool) {
+    let p = theme::p();
+    if !focused {
+        ed.completing = None;
+        ed.signature = None;
+        return;
+    }
+    let screen = ui.ctx().content_rect();
+    if let Some(s) = &ed.signature {
+        let mut job = LayoutJob::default();
+        for (i, ch) in s.label.chars().enumerate() {
+            let on = s.active.as_ref().is_some_and(|a| a.contains(&i));
+            job.append(
+                ch.encode_utf8(&mut [0; 4]),
+                0.0,
+                TextFormat::simple(theme::mono(12.5), if on { p.link } else { p.dim }),
+            );
+        }
+        job.wrap.max_width = 620.0;
+        let at = caret - vec2(0.0, 6.0);
+        Area::new(Id::unique("signature"))
+            .order(Order::Foreground)
+            .pivot(Align2::LEFT_BOTTOM)
+            .fixed_pos(at)
+            .show(ui.ctx(), |ui| {
+                widgets::popup_frame().inner_margin(8).show(ui, |ui| ui.label(job));
+            });
+    }
+    if ed.completing.is_some() {
+        code::describe(ide, ed);
+    }
+    let mut accept = false;
+    if let Some(c) = &mut ed.completing {
+        const ROW: f32 = 25.0;
+        let n = c.shown.len().min(11) as f32;
+        let below = caret.y + row + 4.0 + n * ROW + 12.0 < screen.bottom();
+        let x = caret.x - (ed.carets.primary().head - c.start.min(ed.carets.primary().head)) as f32 * cw - 34.0;
+        let (at, pivot) = if below {
+            (pos2(x, caret.y + row + 4.0), Align2::LEFT_TOP)
+        } else {
+            (pos2(x, caret.y - 4.0), Align2::LEFT_BOTTOM)
+        };
+        let width = 440.0;
+        let area = Area::new(Id::unique("completion"))
+            .order(Order::Foreground)
+            .pivot(pivot)
+            .fixed_pos(at)
+            .constrain(true);
+        let shown = area.show(ui.ctx(), |ui| {
+            widgets::popup_frame()
+                .inner_margin(egui::Margin::symmetric(0, 5))
+                .show(ui, |ui| {
+                    ui.set_width(width);
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    let typed = ed.buffer.slice(c.start..ed.carets.primary().head.max(c.start));
+                    egui::ScrollArea::vertical().max_height(ROW * 11.0).show(ui, |ui| {
+                        for i in 0..c.shown.len() {
+                            let it = &c.items[c.shown[i]];
+                            let (rect, r) = widgets::row(ui, ROW, i == c.at, &it.label);
+                            if i == c.at && !ui.clip_rect().contains_rect(rect) {
+                                r.scroll_to_me(None);
+                            }
+                            let mid = rect.center().y;
+                            icons::color(ui.painter(), it.kind, pos2(rect.left() + 21.0, mid), 16.0, p.dim);
+                            let hits = daedalus_platform::text::search::fuzzy(&typed, &it.label)
+                                .map(|f| f.1)
+                                .unwrap_or_default();
+                            let t = widgets::marked_text(
+                                ui.painter(),
+                                pos2(rect.left() + 36.0, mid),
+                                &it.label,
+                                &hits,
+                                &theme::mono(12.5),
+                                width - 60.0,
+                            );
+                            let room = rect.right() - 14.0 - t.right() - 16.0;
+                            if room > 30.0 {
+                                widgets::text(
+                                    ui.painter(),
+                                    pos2(rect.right() - 14.0, mid),
+                                    Align2::RIGHT_CENTER,
+                                    it.detail.lines().next().unwrap_or_default(),
+                                    theme::ui(12.0),
+                                    p.dim,
+                                    room,
+                                );
+                            }
+                            if it.deprecated {
+                                ui.painter().hline(t.x_range(), mid, Stroke::new(1.0, p.dim));
+                            }
+                            if r.clicked() {
+                                c.at = i;
+                                accept = true;
+                            }
+                        }
+                    });
+                });
+        });
+        let docs = c.docs.as_ref().map(|d| d.1.clone()).filter(|d| !d.trim().is_empty());
+        let r = shown.response.rect;
+        if let Some(d) = docs.filter(|_| r.right() + 340.0 < screen.right()) {
+            Area::new(Id::unique("completion docs"))
+                .order(Order::Foreground)
+                .fixed_pos(pos2(r.right() + 4.0, r.top()))
+                .show(ui.ctx(), |ui| {
+                    widgets::popup_frame().inner_margin(10).show(ui, |ui| {
+                        ui.set_width(310.0);
+                        egui::ScrollArea::vertical()
+                            .max_height(260.0)
+                            .show(ui, |ui| markdown::show(ui, &d));
+                    });
+                });
+        }
+    }
+    if accept {
+        code::accept(ide, ed);
+    }
+    if let Some(fixes) = &ed.fixes {
+        let mut chosen = None;
+        let at = pos2(caret.x, caret.y + row + 4.0);
+        Area::new(Id::unique("fixes"))
+            .order(Order::Foreground)
+            .fixed_pos(at)
+            .constrain(true)
+            .show(ui.ctx(), |ui| {
+                widgets::popup_frame()
+                    .inner_margin(egui::Margin::symmetric(0, 5))
+                    .show(ui, |ui| {
+                        ui.set_width(380.0);
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        if fixes.is_empty() {
+                            ui.horizontal(|ui| {
+                                ui.add_space(14.0);
+                                ui.label(egui::RichText::new("Nothing to suggest here").color(p.dim));
+                            });
+                        }
+                        for (i, (title, _)) in fixes.iter().enumerate().take(14) {
+                            let (rect, r) = widgets::row(ui, 26.0, i == ed.fix_at, title);
+                            icons::color(
+                                ui.painter(),
+                                "lightning",
+                                pos2(rect.left() + 21.0, rect.center().y),
+                                16.0,
+                                p.yellow,
+                            );
+                            widgets::text(
+                                ui.painter(),
+                                pos2(rect.left() + 36.0, rect.center().y),
+                                Align2::LEFT_CENTER,
+                                title,
+                                theme::ui(13.0),
+                                p.text,
+                                320.0,
+                            );
+                            if r.clicked() {
+                                chosen = Some(fixes[i].1.clone());
+                            }
+                        }
+                    });
+            });
+        if let Some(f) = chosen {
+            ed.fixes = None;
+            ide.jobs.post().send(move |ide| code::choose_fix(ide, &f));
+        }
+    }
+}
+
+fn menu(r: &Response, ed: &mut Editor, ide: &mut Ide) {
+    r.context_menu(|ui| {
+        let act = |ui: &mut Ui, icon: &str, name: &str, id: &'static str| {
+            if widgets::menu_item(ui, icon, name, &ide.keys_of(id), true).clicked() {
+                // The editor is out of its tab now; the action needs it back.
+                ide.jobs.post().send(move |ide| ide.run_action(id));
+                ui.close();
+            }
+        };
+        act(ui, "", "Go to Declaration", "definition");
+        act(ui, "search", "Find Usages", "usages");
+        act(ui, "", "Rename…", "rename");
+        act(ui, "lightning", "Show Fixes", "fixes");
+        widgets::menu_line(ui);
+        act(ui, "", "Reformat Code", "format");
+        act(ui, "", "Comment with Line Comment", "comment");
+        widgets::menu_line(ui);
+        let s = ide.syntaxes.clone();
+        if widgets::menu_item(ui, "", "Cut", "Ctrl+X", true).clicked() {
+            let mut text = String::new();
+            ed.edit(&s, |b, c, _| text = ops::cut(b, c));
+            ui.copy_text(text);
+            ui.close();
+        }
+        if widgets::menu_item(ui, "copy", "Copy", "Ctrl+C", true).clicked() {
+            ui.copy_text(ops::copy_text(&ed.buffer, &ed.carets));
+            ui.close();
+        }
+        if widgets::menu_item(ui, "", "Paste", "Ctrl+V", true).clicked() {
+            ui.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+            r.request_focus();
+            ui.close();
+        }
+        widgets::menu_line(ui);
+        if let Some(run) = ide.runs.for_file(&ed.path, ide)
+            && widgets::menu_item(
+                ui,
+                "play",
+                &format!("Run '{}'", run.name),
+                &ide.keys_of("run-file"),
+                ide.trusted,
+            )
+            .clicked()
+        {
+            ide.jobs
+                .post()
+                .send(move |ide| crate::run::start_temporary(ide, run, false));
+            ui.close();
+        }
+        if widgets::menu_item(ui, "target", "Show in Project", "", true).clicked() {
+            ide.reveal = Some(ed.path.clone());
+            ide.show_window("project");
+            ui.close();
+        }
+    });
+}
+
+fn breadcrumbs(ui: &mut Ui, ed: &mut Editor, rect: Rect) {
+    let p = theme::p();
+    ui.painter().hline(
+        rect.x_range(),
+        rect.top() + 0.5,
+        Stroke::new(1.0, if p.dark { p.panel } else { p.line }),
+    );
+    let head = ed.carets.primary().head;
+    let mut x = rect.left() + 13.0;
+    let y = rect.center().y;
+    let name = ed.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let mut parts: Vec<(String, usize)> = vec![(name, 0)];
+    parts.extend(
+        ed.outline
+            .iter()
+            .filter(|i| i.range.contains(&head) || i.range.end == head)
+            .map(|i| {
+                let call = matches!(
+                    i.kind,
+                    daedalus_platform::syntax::ItemKind::Function | daedalus_platform::syntax::ItemKind::Method
+                );
+                (
+                    if call && !i.name.contains('(') {
+                        format!("{}()", i.name)
+                    } else {
+                        i.name.clone()
+                    },
+                    i.at,
+                )
+            }),
+    );
+    let mut to = None;
+    for (n, (name, at)) in parts.iter().enumerate() {
+        if n > 0 {
+            icons::mono(ui.painter(), "chevron-right", pos2(x + 6.0, y), 12.0, p.faint);
+            x += 14.0;
+        }
+        let g = ui
+            .painter()
+            .layout_no_wrap(name.chars().take(48).collect(), theme::ui(12.0), p.dim);
+        let q = Rect::from_min_size(pos2(x, y - g.size().y / 2.0), g.size());
+        if q.right() > rect.right() - 20.0 {
+            break;
+        }
+        let r = ui.interact(q.expand(3.0), ui.scope_id().with(("crumb", n)), Sense::click());
+        ui.painter()
+            .galley_with_override_text_color(q.min, g, if r.hovered() { p.text } else { p.dim });
+        if r.clicked() {
+            to = Some(*at);
+        }
+        x = q.right() + 2.0;
+    }
+    if let Some(at) = to {
+        ed.go_to(at);
+    }
+}
+
+fn find_bar(ui: &mut Ui, ed: &mut Editor, ide: &mut Ide, bar: Rect) {
+    let p = theme::p();
+    ui.painter().rect_filled(bar, 0.0, p.panel);
+    ui.painter()
+        .hline(bar.x_range(), bar.bottom() - 0.5, Stroke::new(1.0, p.line));
+    let s = ide.syntaxes.clone();
+    let id = Id::unique(("find", &ed.path));
+    widgets::area(ui, "find", bar.shrink2(vec2(10.0, 5.0)), |ui| {
+        ui.spacing_mut().item_spacing = vec2(4.0, 6.0);
+        ui.horizontal(|ui| {
+            let r = widgets::field(ui, id, &mut ed.find.what, "Find", 300.0);
+            if std::mem::take(&mut ed.find.focus) {
+                r.request_focus();
+                if let Some(mut st) = egui::TextEdit::load_state(ui.ctx(), id) {
+                    let all = egui::text::CCursorRange::two(
+                        CCursor::new(CharIndex(0)),
+                        CCursor::new(CharIndex(ed.find.what.chars().count())),
+                    );
+                    st.cursor.set_char_range(Some(all));
+                    egui::TextEdit::store_state(ui.ctx(), id, st);
+                }
+            }
+            if r.changed() {
+                let start = ed.carets.primary().range().start;
+                ed.carets = Carets::one(Caret::at(start));
+                ed.find_next(false);
+            }
+            if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                ed.find_next(ui.input(|i| i.modifiers.shift));
+                r.request_focus();
+            }
+            for (on, name, tip) in [
+                (&mut ed.find.options.case, "Aa", "Match case"),
+                (&mut ed.find.options.words, "W", "Whole words"),
+            ] {
+                let (q, r) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
+                if *on || r.hovered() {
+                    ui.painter().rect_filled(q, 6.0, if *on { p.selected } else { p.hover });
+                }
+                ui.painter().text(
+                    q.center(),
+                    Align2::CENTER_CENTER,
+                    name,
+                    theme::medium(13.0),
+                    if *on { p.text } else { p.dim },
+                );
+                if r.on_hover_text(tip).clicked() {
+                    *on = !*on;
+                }
+            }
+            let n = ed.find.hits.len();
+            let here = ed.find.hits.iter().position(|h| *h == ed.carets.primary().range());
+            let text = match (ed.find.what.is_empty(), n, here) {
+                (true, ..) => String::new(),
+                (_, 0, _) => "No results".into(),
+                (_, n, Some(i)) => format!("{} of {n}", i + 1),
+                (_, n, None) => format!("{n} results"),
+            };
+            let color = if n == 0 { p.red } else { p.dim };
+            ui.add_sized(
+                vec2(84.0, 26.0),
+                egui::Label::new(egui::RichText::new(text).color(color)),
+            );
+            if widgets::icon_button(ui, "chevron-up", "Previous", false).clicked() {
+                ed.find_next(true);
+            }
+            if widgets::icon_button(ui, "chevron-down", "Next", false).clicked() {
+                ed.find_next(false);
+            }
+            if widgets::icon_button(ui, "close", "Close", false).clicked() {
+                ed.find.open = false;
+                ide.focus_editor = true;
+            }
+        });
+        if ed.find.replacing {
+            ui.horizontal(|ui| {
+                widgets::field(ui, id.with("with"), &mut ed.find.with, "Replace with", 300.0);
+                if widgets::button(ui, "Replace", widgets::Look::Plain).clicked() {
+                    ed.replace_one(&s);
+                }
+                if widgets::button(ui, "Replace All", widgets::Look::Plain).clicked() {
+                    ed.replace_all(&s);
+                }
+            });
+        }
+    });
+    if ui.input(|i| i.key_pressed(Key::Escape)) && ui.memory(|m| m.has_focus(id) || m.has_focus(id.with("with"))) {
+        ed.find.open = false;
+        ide.focus_editor = true;
+    }
+}

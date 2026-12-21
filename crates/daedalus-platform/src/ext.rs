@@ -1,0 +1,323 @@
+//! The extension points: what a plugin can add to the platform.
+//!
+//! The windows have their own list in `daedalus_ui::ext`, which contains
+//! this one.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+
+use crate::env::Env;
+use crate::project::Project;
+
+/// A language: how its files are found, coloured, outlined and written.
+#[derive(Clone, Default)]
+pub struct Language {
+    /// Short and stable; also the id language servers get.
+    pub id: &'static str,
+    pub name: &'static str,
+    /// Without the dot.
+    pub extensions: &'static [&'static str],
+    /// Whole file names, such as "Makefile".
+    pub file_names: &'static [&'static str],
+    pub grammar: Option<tree_sitter::Language>,
+    /// Queries with the usual capture names (`@keyword`, `@string`, …).
+    pub highlights: String,
+    /// Other languages inside this one.
+    pub injections: String,
+    /// `@name` inside an item captured by its kind (`@function`, `@class`, …).
+    pub outline: String,
+    /// Node kinds that can be folded.
+    pub folds: &'static [&'static str],
+    /// Only ever part of another language; all its pieces are read as one text.
+    pub embedded: bool,
+    pub line_comment: Option<&'static str>,
+    pub block_comment: Option<(&'static str, &'static str)>,
+    /// Closed on their own when typed; empty means the usual brackets.
+    pub pairs: &'static [(char, char)],
+    /// Spaces of one level; 0 means a tab.
+    pub indent: usize,
+    /// Words offered when no language server answers.
+    pub keywords: &'static [&'static str],
+    pub icon: Option<FileIcon>,
+    /// Text to add behind the caret after typing a character: closing tags.
+    /// Gets the file up to the caret, with the character.
+    pub on_type: Option<fn(before: &str, typed: char) -> Option<String>>,
+    /// Tab after an abbreviation: how many characters it replaces, and the
+    /// new text with `|` where the caret goes. Gets the line up to the caret.
+    pub expand: Option<Expand>,
+}
+
+/// Gets the line up to the caret.
+pub type Expand = fn(line: &str) -> Option<(usize, String)>;
+
+/// An SVG for light and one for dark themes.
+#[derive(Clone, Copy, Debug)]
+pub struct FileIcon {
+    pub key: &'static str,
+    pub light: &'static [u8],
+    pub dark: &'static [u8],
+}
+
+/// Files that get an icon without being a language of their own.
+#[derive(Clone, Copy)]
+pub struct FileType {
+    pub extensions: &'static [&'static str],
+    pub file_names: &'static [&'static str],
+    pub icon: FileIcon,
+}
+
+/// A program and how to start it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Launch {
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    /// The project folder if empty.
+    #[serde(default)]
+    pub dir: PathBuf,
+    #[serde(default)]
+    pub env: Vec<(String, String)>,
+}
+
+impl Launch {
+    pub fn new(program: impl Into<PathBuf>, args: &[&str]) -> Self {
+        Self {
+            program: program.into(),
+            args: args.iter().map(|a| (*a).to_string()).collect(),
+            ..Self::default()
+        }
+    }
+
+    /// As a person would type it.
+    pub fn text(&self) -> String {
+        let name = self.program.file_name().unwrap_or_default().to_string_lossy();
+        let mut out = name.into_owned();
+        for a in &self.args {
+            out.push(' ');
+            if a.is_empty() || a.contains(char::is_whitespace) {
+                out.push_str(&format!("\"{a}\""));
+            } else {
+                out.push_str(a);
+            }
+        }
+        out
+    }
+}
+
+/// A language server. It is started from the IDE's own folder or from the
+/// PATH, never from the opened project.
+#[derive(Clone)]
+pub struct ServerSpec {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub languages: &'static [&'static str],
+    pub launch: fn(&Env) -> Option<Launch>,
+    pub options: fn(&Env, &Path) -> serde_json::Value,
+    /// Answers `workspace/configuration` by section.
+    pub settings: fn(section: &str) -> serde_json::Value,
+    /// What to do when it is not installed.
+    pub missing: &'static str,
+}
+
+/// Something that can be run, as saved in the project.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunConfig {
+    pub name: String,
+    /// The [`RunType`] it belongs to.
+    pub kind: String,
+    /// What to run; the run type says what it means (a file, a script name).
+    pub target: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub args: String,
+    /// Relative to the project; empty is the project folder.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub dir: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub env: Vec<(String, String)>,
+    /// Found in the project and not saved by anyone.
+    #[serde(skip)]
+    pub found: bool,
+}
+
+/// A kind of run configuration.
+pub trait RunType: Send + Sync {
+    fn id(&self) -> &'static str;
+    fn name(&self) -> &'static str;
+    /// The name of an icon of the platform or of a plugin.
+    fn icon(&self) -> &'static str;
+    /// What `target` means, as the label of its field.
+    fn target_label(&self) -> &'static str;
+    /// Configurations that are plain to see in the project. Reads files only.
+    fn detect(&self, _project: &Project) -> Vec<RunConfig> {
+        Vec::new()
+    }
+    /// A configuration that runs this file.
+    fn for_file(&self, _project: &Project, _file: &Path) -> Option<RunConfig> {
+        None
+    }
+    fn launch(&self, config: &RunConfig, project: &Project, env: &Env) -> Result<Launch, String>;
+    /// Can its programs be debugged at all?
+    fn debugs(&self) -> bool {
+        false
+    }
+    /// How to start the same under the debugger.
+    fn debug(&self, _config: &RunConfig, _project: &Project, _env: &Env) -> Option<Result<DebugLaunch, String>> {
+        None
+    }
+}
+
+/// A program waiting for a debugger, and who talks to it.
+pub struct DebugLaunch {
+    pub launch: Launch,
+    pub debugger: Arc<dyn Debugger>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Breakpoint {
+    pub file: PathBuf,
+    /// From 0.
+    pub line: usize,
+    pub condition: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    Over,
+    Into,
+    Out,
+}
+
+#[derive(Clone, Debug)]
+pub enum DebugCommand {
+    Breakpoints(Vec<Breakpoint>),
+    Resume,
+    Pause,
+    Step(Step),
+    /// Children of a value, by its reference.
+    Expand(String),
+    Evaluate {
+        frame: usize,
+        text: String,
+    },
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Value {
+    pub name: String,
+    pub text: String,
+    pub kind: String,
+    /// Set if it has children.
+    pub reference: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Frame {
+    pub name: String,
+    pub file: Option<PathBuf>,
+    pub line: usize,
+    pub scopes: Vec<Value>,
+}
+
+#[derive(Clone, Debug)]
+pub enum DebugEvent {
+    Ready,
+    Paused {
+        reason: String,
+        frames: Vec<Frame>,
+    },
+    Resumed,
+    Children {
+        reference: String,
+        values: Vec<Value>,
+    },
+    Evaluated {
+        text: String,
+        result: Result<Value, String>,
+    },
+    Failed(String),
+    Ended,
+}
+
+/// Talks to a debugged program on its own thread, until it ends.
+pub trait Debugger: Send + Sync {
+    /// `output` is every line the program prints, for those that say there
+    /// where they listen.
+    fn run(
+        &self,
+        breakpoints: Vec<Breakpoint>,
+        output: std::sync::mpsc::Receiver<String>,
+        commands: std::sync::mpsc::Receiver<DebugCommand>,
+        events: Box<dyn Fn(DebugEvent) + Send>,
+    );
+}
+
+/// A new project.
+#[derive(Clone)]
+pub struct Template {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub description: &'static str,
+    pub icon: &'static str,
+    /// Paths and texts; `name` is the project's.
+    pub files: fn(name: &str) -> Vec<(String, String)>,
+    /// Opened first.
+    pub open: &'static str,
+}
+
+/// Everything the plugins added.
+#[derive(Default)]
+pub struct Registry {
+    pub languages: Vec<Arc<Language>>,
+    pub file_types: Vec<FileType>,
+    pub servers: Vec<ServerSpec>,
+    pub run_types: Vec<Arc<dyn RunType>>,
+    pub templates: Vec<Template>,
+    /// Folders that are built or downloaded, never written by hand.
+    pub generated_dirs: Vec<&'static str>,
+}
+
+impl Registry {
+    pub fn language(&self, id: &str) -> Option<&Arc<Language>> {
+        self.languages.iter().find(|l| l.id == id)
+    }
+
+    /// The language of a file, by its whole name first.
+    pub fn language_of(&self, path: &Path) -> Option<&Arc<Language>> {
+        let name = path.file_name()?.to_str()?;
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or_default();
+        let named = self.languages.iter().find(|l| l.file_names.contains(&name));
+        named.or_else(|| {
+            self.languages
+                .iter()
+                .find(|l| l.extensions.iter().any(|e| e.eq_ignore_ascii_case(ext)))
+        })
+    }
+
+    pub fn icon_of(&self, path: &Path) -> Option<FileIcon> {
+        let name = path.file_name()?.to_str()?;
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or_default();
+        let by_name = self.file_types.iter().find(|t| t.file_names.contains(&name));
+        let by_ext = || {
+            self.file_types
+                .iter()
+                .find(|t| t.extensions.iter().any(|e| e.eq_ignore_ascii_case(ext)))
+        };
+        by_name
+            .or_else(by_ext)
+            .map(|t| t.icon)
+            .or_else(|| self.language_of(path).and_then(|l| l.icon))
+    }
+
+    pub fn run_type(&self, id: &str) -> Option<&Arc<dyn RunType>> {
+        self.run_types.iter().find(|r| r.id() == id)
+    }
+
+    pub fn servers_for<'a>(&'a self, language: &'a str) -> impl Iterator<Item = &'a ServerSpec> {
+        self.servers.iter().filter(move |s| s.languages.contains(&language))
+    }
+
+    pub fn is_generated(&self, dir_name: &str) -> bool {
+        self.generated_dirs.contains(&dir_name)
+    }
+}

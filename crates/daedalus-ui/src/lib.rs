@@ -1,0 +1,32 @@
+//! The windows of the Daedalus Platform: one frame, one editor and one set
+//! of tool windows for every Daedalus IDE.
+//!
+//! An IDE is a [`ext::Product`]: a name, a tile, a colour and its plugins.
+//! It calls [`launch`]. What a plugin can add is in [`ext`] and
+//! `daedalus_platform::ext`.
+
+mod actions;
+mod app;
+pub mod brand;
+pub mod code;
+pub mod console;
+pub mod debug;
+pub mod dialogs;
+pub mod diff;
+pub mod editor;
+pub mod ext;
+pub mod icons;
+pub mod ide;
+pub mod keys;
+pub mod markdown;
+pub mod run;
+mod shell;
+pub mod theme;
+mod welcome;
+pub mod widgets;
+mod windows;
+
+pub use app::launch;
+pub use daedalus_platform as platform;
+pub use eframe;
+pub use egui;

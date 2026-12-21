@@ -1,0 +1,370 @@
+//! The small parts every window is made of.
+
+use egui::{
+    Align2, Color32, CursorIcon, FontId, Frame, Id, Key, Margin, Painter, Pos2, Rect, Response, Role, Sense, Stroke,
+    StrokeKind, TextEdit, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2,
+};
+
+use crate::{icons, theme};
+
+/// A child area with exact bounds that nothing is drawn outside of.
+pub fn area<R>(
+    ui: &mut Ui,
+    id: impl std::hash::Hash + std::fmt::Debug,
+    rect: Rect,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    ui.scope_builder(UiBuilder::new().id_salt(id).max_rect(rect), |ui| {
+        ui.set_clip_rect(rect.intersect(ui.clip_rect()));
+        add(ui)
+    })
+    .inner
+}
+
+/// Text on one line, cut with "…" if it is wider than `width`. Returns its rectangle.
+pub fn text(p: &Painter, at: Pos2, align: Align2, s: &str, font: FontId, color: Color32, width: f32) -> Rect {
+    let mut job = egui::text::LayoutJob::simple_singleline(s.to_owned(), font, color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(0.0));
+    let g = p.layout_job(job);
+    let r = align.anchor_size(at, g.size());
+    p.galley(r.min, g, color);
+    r
+}
+
+fn focus_ring(ui: &Ui, r: &Response, rect: Rect, round: f32) {
+    if r.has_focus() {
+        ui.painter()
+            .rect_stroke(rect, round, Stroke::new(1.5, theme::p().accent), StrokeKind::Inside);
+    }
+}
+
+/// A square button with only an icon. `tip` is its name.
+pub fn icon_button(ui: &mut Ui, icon: &str, tip: &str, selected: bool) -> Response {
+    icon_button_sized(ui, icon, tip, selected, 26.0, None)
+}
+
+pub fn icon_button_sized(
+    ui: &mut Ui,
+    icon: &str,
+    tip: &str,
+    selected: bool,
+    side: f32,
+    color: Option<Color32>,
+) -> Response {
+    let (rect, r) = ui.allocate_exact_size(Vec2::splat(side), Sense::click());
+    let p = theme::p();
+    let on = ui.is_enabled();
+    if on && (selected || r.hovered()) {
+        let fill = if r.is_pointer_button_down_on() || (selected && r.hovered()) {
+            p.pressed
+        } else if selected {
+            p.selected_idle
+        } else {
+            p.hover
+        };
+        ui.painter().rect_filled(rect, 6.0, fill);
+    }
+    let c = if on {
+        color.unwrap_or(p.text)
+    } else {
+        p.faint.gamma_multiply(0.7)
+    };
+    icons::mono(ui.painter(), icon, rect.center(), 16.0, c);
+    focus_ring(ui, &r, rect, 6.0);
+    r.widget_info(|| WidgetInfo::selected(Role::Button, on, selected, tip));
+    if tip.is_empty() { r } else { r.on_hover_text(tip) }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Look {
+    Main,
+    Plain,
+    Danger,
+}
+
+pub fn button(ui: &mut Ui, label: &str, look: Look) -> Response {
+    let p = theme::p();
+    let g = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), theme::medium(13.0), p.text);
+    let size = vec2((g.size().x + 28.0).max(72.0), 28.0);
+    let (rect, r) = ui.allocate_exact_size(size, Sense::click());
+    let on = ui.is_enabled();
+    let (mut fill, edge, ink) = match look {
+        Look::Main => (p.accent, p.accent, p.on_accent),
+        Look::Danger => (p.red, p.red, if p.dark { theme::INK } else { Color32::WHITE }),
+        Look::Plain => (Color32::TRANSPARENT, p.field_edge, p.text),
+    };
+    if r.hovered() && on {
+        fill = if look == Look::Plain {
+            p.hover
+        } else {
+            theme::mix(fill, p.text, 0.12)
+        };
+    }
+    let fade = |c: Color32| if on { c } else { c.gamma_multiply(0.45) };
+    ui.painter()
+        .rect(rect, 6.0, fade(fill), Stroke::new(1.0, fade(edge)), StrokeKind::Inside);
+    if r.has_focus() {
+        ui.painter()
+            .rect_stroke(rect.expand(2.0), 8.0, Stroke::new(1.5, p.accent), StrokeKind::Inside);
+    }
+    let at = rect.center() - g.size() / 2.0;
+    ui.painter().galley_with_override_text_color(at, g, fade(ink));
+    r.widget_info(|| WidgetInfo::labeled(Role::Button, on, label));
+    r
+}
+
+/// Words that do something.
+pub fn link(ui: &mut Ui, label: &str) -> Response {
+    let g = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), theme::ui(13.0), theme::p().link);
+    let (rect, r) = ui.allocate_exact_size(g.size(), Sense::click());
+    if r.hovered() || r.has_focus() {
+        let y = rect.bottom() - 1.0;
+        ui.painter().hline(rect.x_range(), y, Stroke::new(1.0, theme::p().link));
+    }
+    ui.painter().galley(rect.min, g, theme::p().link);
+    r.widget_info(|| WidgetInfo::labeled(Role::Link, true, label));
+    r.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// A one-line text field.
+pub fn field(ui: &mut Ui, id: Id, value: &mut String, hint: &str, width: f32) -> Response {
+    let p = theme::p();
+    let focused = ui.memory(|m| m.has_focus(id));
+    let edge = if focused {
+        Stroke::new(1.5, p.accent)
+    } else {
+        Stroke::new(1.0, p.field_edge)
+    };
+    let frame = Frame::new()
+        .fill(p.field)
+        .stroke(edge)
+        .corner_radius(6)
+        .inner_margin(Margin::symmetric(8, 5));
+    TextEdit::singleline(value)
+        .id(id)
+        .hint_text(egui::RichText::new(hint).color(p.faint))
+        .desired_width(width - 16.0)
+        .frame(frame)
+        .show(ui)
+        .response
+        .response
+}
+
+pub fn check(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
+    let p = theme::p();
+    let g = ui.painter().layout_no_wrap(label.to_owned(), theme::ui(13.0), p.text);
+    let (rect, mut r) = ui.allocate_exact_size(vec2(g.size().x + 24.0, 24.0), Sense::click());
+    if r.clicked() {
+        *on = !*on;
+        r.mark_changed();
+    }
+    let b = Rect::from_center_size(pos2(rect.left() + 8.0, rect.center().y), Vec2::splat(16.0));
+    check_box(ui.painter(), b, *on);
+    if r.has_focus() {
+        ui.painter()
+            .rect_stroke(b.expand(2.0), 5.0, Stroke::new(1.5, p.accent), StrokeKind::Inside);
+    }
+    ui.painter()
+        .galley(pos2(rect.left() + 24.0, rect.center().y - g.size().y / 2.0), g, p.text);
+    r.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, *on, label));
+    r
+}
+
+pub fn check_box(painter: &Painter, b: Rect, on: bool) {
+    let p = theme::p();
+    if on {
+        painter.rect_filled(b, 4.0, p.accent);
+        icons::mono(painter, "check", b.center(), 14.0, p.on_accent);
+    } else {
+        painter.rect(b, 4.0, p.field, Stroke::new(1.0, p.field_edge), StrokeKind::Inside);
+    }
+}
+
+/// One line of a list: the whole width, hovered and selected.
+pub fn row(ui: &mut Ui, height: f32, selected: bool, label: &str) -> (Rect, Response) {
+    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
+    row_ground(ui, rect, &r, selected);
+    r.widget_info(|| WidgetInfo::selected(Role::ListBoxOption, true, selected, label));
+    (rect, r)
+}
+
+pub fn row_ground(ui: &Ui, rect: Rect, r: &Response, selected: bool) {
+    let p = theme::p();
+    let in_ = rect.shrink2(vec2(6.0, 0.0));
+    if selected {
+        ui.painter().rect_filled(in_, 5.0, p.selected);
+    } else if r.hovered() || r.context_menu_opened() {
+        ui.painter().rect_filled(in_, 5.0, p.hover);
+    }
+    focus_ring(ui, r, in_, 5.0);
+}
+
+/// A line in a menu.
+pub fn menu_item(ui: &mut Ui, icon: &str, label: &str, keys: &str, on: bool) -> Response {
+    let p = theme::p();
+    let font = theme::ui(13.0);
+    let w = |s: &str| {
+        ui.painter()
+            .layout_no_wrap(s.to_owned(), theme::ui(13.0), p.text)
+            .size()
+            .x
+    };
+    let need = 30.0 + w(label) + if keys.is_empty() { 14.0 } else { w(keys) + 44.0 };
+    let width = need.max(ui.available_width()).max(200.0);
+    ui.add_enabled_ui(on, |ui| {
+        let (rect, r) = ui.allocate_exact_size(vec2(width, 26.0), Sense::click());
+        if (r.hovered() || r.has_focus()) && on {
+            ui.painter().rect_filled(rect, 5.0, p.selected);
+        }
+        let c = if on { p.text } else { p.faint };
+        if !icon.is_empty() {
+            icons::color(
+                ui.painter(),
+                icon,
+                pos2(rect.left() + 15.0, rect.center().y),
+                16.0,
+                if on { p.dim } else { p.faint },
+            );
+        }
+        ui.painter().text(
+            pos2(rect.left() + 30.0, rect.center().y),
+            Align2::LEFT_CENTER,
+            label,
+            font.clone(),
+            c,
+        );
+        if !keys.is_empty() {
+            ui.painter().text(
+                pos2(rect.right() - 10.0, rect.center().y),
+                Align2::RIGHT_CENTER,
+                keys,
+                font,
+                p.dim,
+            );
+        }
+        r.widget_info(|| WidgetInfo::labeled(Role::Button, on, label));
+        r
+    })
+    .inner
+}
+
+pub fn menu_line(ui: &mut Ui) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width().min(200.0), 9.0), Sense::hover());
+    let r = ui.min_rect().x_range();
+    ui.painter()
+        .hline(r, rect.center().y, Stroke::new(1.0, theme::p().edge));
+}
+
+pub fn popup_frame() -> Frame {
+    let p = theme::p();
+    Frame::new()
+        .fill(p.popup)
+        .stroke(Stroke::new(1.0, p.edge))
+        .corner_radius(8)
+        .inner_margin(Margin::same(6))
+        .shadow(egui::Shadow {
+            offset: [0, 6],
+            blur: 22,
+            spread: 0,
+            color: Color32::from_black_alpha(if p.dark { 110 } else { 45 }),
+        })
+}
+
+/// An empty place: what will be here, and how to begin.
+pub fn empty(ui: &mut Ui, title: &str, hint: &str) {
+    let p = theme::p();
+    let r = ui.available_rect_before_wrap();
+    let c = pos2(r.center().x, r.top() + (r.height() * 0.38).min(150.0));
+    text(
+        ui.painter(),
+        c,
+        Align2::CENTER_CENTER,
+        title,
+        theme::ui(13.0),
+        p.dim,
+        r.width() - 24.0,
+    );
+    if !hint.is_empty() {
+        let mut job =
+            egui::text::LayoutJob::simple(hint.to_owned(), theme::ui(12.0), p.faint, (r.width() - 32.0).max(40.0));
+        job.halign = egui::Align::Center;
+        let g = ui.painter().layout_job(job);
+        ui.painter().galley(c + vec2(0.0, 16.0), g, p.faint);
+    }
+}
+
+/// A border that can be dragged. `size` belongs to the area after it, or
+/// before it if `before`.
+pub fn splitter(
+    ui: &mut Ui,
+    id: &str,
+    rect: Rect,
+    vertical: bool,
+    before: bool,
+    size: &mut f32,
+    limits: std::ops::RangeInclusive<f32>,
+) {
+    let grab = if vertical {
+        rect.expand2(vec2(3.0, 0.0))
+    } else {
+        rect.expand2(vec2(0.0, 3.0))
+    };
+    let r = ui.interact(grab, ui.scope_id().with(id), Sense::drag());
+    let p = theme::p();
+    if r.hovered() || r.dragged() {
+        ui.set_cursor_icon(if vertical {
+            CursorIcon::ResizeHorizontal
+        } else {
+            CursorIcon::ResizeVertical
+        });
+        ui.painter().rect_filled(rect.expand(0.5), 0.0, p.accent);
+    }
+    if r.dragged() {
+        let d = if vertical { r.drag_delta().x } else { r.drag_delta().y };
+        *size = (*size + if before { d } else { -d }).clamp(*limits.start(), (*limits.end()).max(*limits.start()));
+    }
+}
+
+/// Up, down, Enter and Escape for a list below a text field.
+pub fn list_keys(ui: &Ui, at: &mut usize, len: usize) -> (bool, bool) {
+    let hit = |k: Key| ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, k));
+    if len > 0 {
+        if hit(Key::ArrowDown) {
+            *at = (*at + 1) % len;
+        }
+        if hit(Key::ArrowUp) {
+            *at = (*at + len - 1) % len;
+        }
+        if hit(Key::PageDown) {
+            *at = (*at + 10).min(len - 1);
+        }
+        if hit(Key::PageUp) {
+            *at = at.saturating_sub(10);
+        }
+        *at = (*at).min(len - 1);
+    }
+    (hit(Key::Enter), hit(Key::Escape))
+}
+
+/// Text with some letters marked, as in a search result.
+pub fn marked_text(p: &Painter, at: Pos2, s: &str, hits: &[usize], font: &FontId, width: f32) -> Rect {
+    let c = theme::p();
+    let mut job = egui::text::LayoutJob::default();
+    for (i, ch) in s.chars().enumerate() {
+        let on = hits.contains(&i);
+        let mut f = egui::TextFormat::simple(font.clone(), if on { c.link } else { c.text });
+        if on {
+            f.underline = Stroke::new(1.0, c.link);
+        }
+        job.append(ch.encode_utf8(&mut [0; 4]), 0.0, f);
+    }
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(0.0));
+    let g = p.layout_job(job);
+    let r = Align2::LEFT_CENTER.anchor_size(at, g.size());
+    p.galley(r.min, g, c.text);
+    r
+}

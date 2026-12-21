@@ -1,0 +1,346 @@
+//! The opened folder: its files, and changes to them.
+
+use std::cmp::Ordering;
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+use std::time::SystemTime;
+
+use crate::ext::{Registry, RunConfig};
+
+/// The project's own settings folder, like the code meant to be shared.
+pub const SETTINGS_DIR: &str = ".daedalus";
+const RUN_FILE: &str = "run.toml";
+/// Larger files are not opened as text.
+pub const MAX_TEXT: u64 = 20 * 1024 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Project {
+    pub root: PathBuf,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    pub path: PathBuf,
+    pub name: String,
+    pub dir: bool,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Default)]
+struct RunFile {
+    #[serde(default, rename = "run")]
+    runs: Vec<RunConfig>,
+}
+
+impl Project {
+    pub fn open(root: &Path) -> Result<Self, String> {
+        let root = root.canonicalize().map_err(|e| format!("{}: {e}", root.display()))?;
+        if !root.is_dir() {
+            return Err(format!("{} is not a folder", root.display()));
+        }
+        let name = root
+            .file_name()
+            .map_or_else(|| "/".into(), |n| n.to_string_lossy().into_owned());
+        Ok(Self { root, name })
+    }
+
+    /// Up to two letters for the project's badge.
+    pub fn initials(&self) -> String {
+        initials(&self.name)
+    }
+
+    pub fn relative<'a>(&self, path: &'a Path) -> &'a Path {
+        path.strip_prefix(&self.root).unwrap_or(path)
+    }
+
+    pub fn read(&self, relative: &str) -> Option<String> {
+        fs::read_to_string(self.root.join(relative)).ok()
+    }
+
+    pub fn has(&self, relative: &str) -> bool {
+        self.root.join(relative).exists()
+    }
+
+    pub fn saved_runs(&self) -> Vec<RunConfig> {
+        self.read(&format!("{SETTINGS_DIR}/{RUN_FILE}"))
+            .and_then(|t| toml::from_str::<RunFile>(&t).ok())
+            .unwrap_or_default()
+            .runs
+    }
+
+    pub fn save_runs(&self, runs: &[RunConfig]) -> Result<(), String> {
+        let file = RunFile {
+            runs: runs.iter().filter(|r| !r.found).cloned().collect(),
+        };
+        let text = toml::to_string_pretty(&file).map_err(|e| e.to_string())?;
+        let dir = self.root.join(SETTINGS_DIR);
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        write_file(&dir.join(RUN_FILE), &text)
+    }
+
+    /// Saved configurations first, then what the plugins find.
+    pub fn runs(&self, registry: &Registry) -> Vec<RunConfig> {
+        let mut out = self.saved_runs();
+        for t in &registry.run_types {
+            for mut c in t.detect(self) {
+                if !out.iter().any(|o| o.name == c.name) {
+                    c.found = true;
+                    out.push(c);
+                }
+            }
+        }
+        out
+    }
+}
+
+pub fn initials(name: &str) -> String {
+    let mut parts = name.split(|c: char| !c.is_alphanumeric()).filter(|p| !p.is_empty());
+    let first = parts.next().unwrap_or("?");
+    let mut out: String = first.chars().take(1).collect();
+    match parts.next() {
+        Some(p) => out.extend(p.chars().take(1)),
+        None => out.extend(first.chars().skip(1).find(|c| c.is_uppercase())),
+    }
+    out.to_uppercase()
+}
+
+/// Folders first, then by name as a person counts ("2" before "10").
+pub fn list(dir: &Path) -> Vec<Entry> {
+    let mut out: Vec<Entry> = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| !matches!(e.file_name().to_str(), Some(".git" | ".DS_Store")))
+        .map(|e| {
+            let path = e.path();
+            Entry {
+                dir: path.is_dir(),
+                name: e.file_name().to_string_lossy().into_owned(),
+                path,
+            }
+        })
+        .collect();
+    out.sort_by(|a, b| b.dir.cmp(&a.dir).then_with(|| natural(&a.name, &b.name)));
+    out
+}
+
+pub fn natural(a: &str, b: &str) -> Ordering {
+    let (mut x, mut y) = (a.chars().peekable(), b.chars().peekable());
+    loop {
+        match (x.peek().copied(), y.peek().copied()) {
+            (None, None) => return a.cmp(b),
+            (None, _) => return Ordering::Less,
+            (_, None) => return Ordering::Greater,
+            (Some(p), Some(q)) if p.is_ascii_digit() && q.is_ascii_digit() => {
+                let take = |i: &mut std::iter::Peekable<std::str::Chars<'_>>| {
+                    let mut n = 0u64;
+                    while let Some(d) = i.peek().and_then(|c| c.to_digit(10)) {
+                        n = n.saturating_mul(10).saturating_add(u64::from(d));
+                        i.next();
+                    }
+                    n
+                };
+                match take(&mut x).cmp(&take(&mut y)) {
+                    Ordering::Equal => {}
+                    o => return o,
+                }
+            }
+            (Some(p), Some(q)) => {
+                match p.to_lowercase().cmp(q.to_lowercase()) {
+                    Ordering::Equal => {}
+                    o => return o,
+                }
+                x.next();
+                y.next();
+            }
+        }
+    }
+}
+
+pub fn modified(path: &Path) -> Option<SystemTime> {
+    path.metadata().and_then(|m| m.modified()).ok()
+}
+
+/// The text of a file, or why it cannot be shown as text.
+pub fn read_text(path: &Path) -> Result<String, String> {
+    let size = path.metadata().map_err(|e| e.to_string())?.len();
+    if size > MAX_TEXT {
+        return Err(format!("This file is too large to open ({} MB)", size / 1024 / 1024));
+    }
+    let bytes = fs::read(path).map_err(|e| e.to_string())?;
+    if bytes.iter().take(8000).any(|b| *b == 0) {
+        return Err("This is not a text file".into());
+    }
+    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").map(<[u8]>::to_vec).unwrap_or(bytes);
+    String::from_utf8(bytes).map_err(|_| "This file is not UTF-8".into())
+}
+
+/// Writes beside the file first, so a crash never leaves half a file. A link
+/// stays a link, and the file keeps its permissions.
+pub fn write_file(path: &Path, text: &str) -> Result<(), String> {
+    let real = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let fail = |e: std::io::Error| format!("{} was not saved: {e}", path.display());
+    let name = real.file_name().unwrap_or_default().to_string_lossy();
+    let temp = real.with_file_name(format!(".{name}.daedalus-{}", std::process::id()));
+    let done = fs::write(&temp, text).and_then(|()| {
+        if let Ok(m) = real.metadata() {
+            fs::set_permissions(&temp, m.permissions())?;
+        }
+        fs::rename(&temp, &real)
+    });
+    if done.is_err() {
+        fs::remove_file(&temp).ok();
+        // A folder that may not be written to can still hold a writable file.
+        return fs::write(&real, text).map_err(fail);
+    }
+    Ok(())
+}
+
+/// A new file or folder. `name` may hold folders ("ui/button.ts").
+pub fn create(dir: &Path, name: &str, folder: bool) -> Result<PathBuf, String> {
+    let path = inside(dir, name)?;
+    if path.exists() {
+        return Err(format!("{name} already exists"));
+    }
+    if folder {
+        fs::create_dir_all(&path).map_err(|e| e.to_string())?;
+    } else {
+        if let Some(p) = path.parent() {
+            fs::create_dir_all(p).map_err(|e| e.to_string())?;
+        }
+        fs::write(&path, "").map_err(|e| e.to_string())?;
+    }
+    Ok(path)
+}
+
+pub fn rename(path: &Path, name: &str) -> Result<PathBuf, String> {
+    let to = inside(path.parent().unwrap_or(path), name)?;
+    if to.exists() {
+        return Err(format!("{name} already exists"));
+    }
+    fs::rename(path, &to).map_err(|e| e.to_string())?;
+    Ok(to)
+}
+
+fn inside(dir: &Path, name: &str) -> Result<PathBuf, String> {
+    let name = name.trim();
+    let rel = Path::new(name);
+    let plain = rel.components().all(|c| matches!(c, Component::Normal(_)));
+    if name.is_empty() || !plain {
+        return Err("Type a name without \"..\" and without a leading slash".into());
+    }
+    Ok(dir.join(rel))
+}
+
+/// Moves to a folder of the IDE instead of deleting for good; the caller can
+/// put it back.
+pub fn to_trash(path: &Path, trash: &Path) -> Result<PathBuf, String> {
+    let stamp = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let dir = trash.join(stamp.to_string());
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let to = dir.join(path.file_name().unwrap_or_default());
+    if fs::rename(path, &to).is_err() {
+        // Another disk: copy, then remove.
+        copy(path, &to).map_err(|e| e.to_string())?;
+        let gone = if path.is_dir() {
+            fs::remove_dir_all(path)
+        } else {
+            fs::remove_file(path)
+        };
+        gone.map_err(|e| e.to_string())?;
+    }
+    Ok(to)
+}
+
+pub fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
+    if from.symlink_metadata()?.is_dir() {
+        fs::create_dir_all(to)?;
+        for e in fs::read_dir(from)? {
+            let e = e?;
+            copy(&e.path(), &to.join(e.file_name()))?;
+        }
+        Ok(())
+    } else {
+        fs::copy(from, to).map(drop)
+    }
+}
+
+/// A free folder for scratch data in tests.
+#[doc(hidden)]
+pub fn test_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("daedalus-{name}-{}", std::process::id()));
+    fs::remove_dir_all(&dir).ok();
+    fs::create_dir_all(&dir).ok();
+    dir.canonicalize().unwrap_or(dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn badges_are_short() {
+        assert_eq!(initials("demo-rust"), "DR");
+        assert_eq!(initials("myShop"), "MS");
+        assert_eq!(initials("site"), "S");
+        assert_eq!(initials("__"), "?");
+    }
+
+    #[test]
+    fn files_are_listed_as_people_count() {
+        let mut v = vec!["b10", "B2", "a"];
+        v.sort_by(|a, b| natural(a, b));
+        assert_eq!(v, ["a", "B2", "b10"]);
+    }
+
+    #[test]
+    fn new_files_stay_in_their_folder() {
+        let d = test_dir("create");
+        assert!(create(&d, "../x", false).is_err());
+        assert!(create(&d, "/x", false).is_err());
+        let f = create(&d, "ui/button.ts", false).expect("made");
+        assert!(f.is_file());
+        assert!(create(&d, "ui/button.ts", false).is_err());
+        let t = to_trash(&f, &d.join("trash")).expect("moved");
+        assert!(!f.exists() && t.is_file());
+        fs::remove_dir_all(d).ok();
+    }
+
+    #[test]
+    fn run_configurations_are_shared_as_a_small_file() {
+        let d = test_dir("runs");
+        let p = Project::open(&d).expect("opens");
+        let run = RunConfig {
+            name: "dev".into(),
+            kind: "script".into(),
+            target: "dev".into(),
+            ..RunConfig::default()
+        };
+        let found = RunConfig {
+            name: "x".into(),
+            found: true,
+            ..run.clone()
+        };
+        p.save_runs(&[run.clone(), found]).expect("saved");
+        assert_eq!(p.saved_runs(), vec![run]);
+        fs::remove_dir_all(d).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saving_keeps_links_and_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = test_dir("save");
+        let f = d.join("run.sh");
+        fs::write(&f, "a").expect("w");
+        fs::set_permissions(&f, fs::Permissions::from_mode(0o755)).expect("p");
+        std::os::unix::fs::symlink(&f, d.join("link")).expect("l");
+        write_file(&d.join("link"), "b").expect("saved");
+        assert_eq!(fs::read_to_string(&f).expect("r"), "b");
+        assert!(d.join("link").is_symlink());
+        assert_eq!(f.metadata().expect("m").permissions().mode() & 0o777, 0o755);
+        fs::remove_dir_all(d).ok();
+    }
+}

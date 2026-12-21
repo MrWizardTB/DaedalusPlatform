@@ -1,0 +1,138 @@
+//! Reads the little Markdown that documentation and answers are written in.
+
+use egui::text::{LayoutJob, TextFormat};
+use egui::{Frame, Margin, Ui};
+
+use crate::theme;
+
+pub fn show(ui: &mut Ui, text: &str) {
+    let p = theme::p();
+    let mut code: Option<Vec<&str>> = None;
+    let mut para = String::new();
+    ui.spacing_mut().item_spacing.y = 7.0;
+    for l in text.lines() {
+        if l.trim_start().starts_with("```") {
+            match code.take() {
+                Some(c) => block(ui, &c.join("\n")),
+                None => {
+                    flush(ui, &mut para);
+                    code = Some(Vec::new());
+                }
+            }
+        } else if let Some(c) = &mut code {
+            c.push(l);
+        } else if l.trim().is_empty() {
+            flush(ui, &mut para);
+        } else if matches!(l.trim(), "---" | "***" | "___") {
+            flush(ui, &mut para);
+            ui.separator();
+        } else if let Some(h) = l.strip_prefix('#') {
+            flush(ui, &mut para);
+            ui.label(egui::RichText::new(h.trim_start_matches('#').trim()).font(theme::semibold(14.0)));
+        } else {
+            let item = l.trim_start().strip_prefix("- ").or(l.trim_start().strip_prefix("* "));
+            if let Some(i) = item {
+                flush(ui, &mut para);
+                para = format!("• {i}");
+            } else {
+                if !para.is_empty() {
+                    para.push(if para.ends_with("  ") { '\n' } else { ' ' });
+                }
+                para.push_str(l);
+            }
+        }
+    }
+    if let Some(c) = code {
+        block(ui, &c.join("\n"));
+    }
+    flush(ui, &mut para);
+    ui.visuals_mut().override_text_color = Some(p.text);
+}
+
+fn block(ui: &mut Ui, text: &str) {
+    let p = theme::p();
+    Frame::new()
+        .fill(p.editor)
+        .corner_radius(5)
+        .inner_margin(Margin::symmetric(8, 6))
+        .show(ui, |ui| {
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(text.trim_end())
+                        .font(theme::mono(12.5))
+                        .color(p.text),
+                )
+                .wrap()
+                .selectable(true),
+            );
+        });
+}
+
+fn flush(ui: &mut Ui, para: &mut String) {
+    if !para.trim().is_empty() {
+        ui.add(
+            egui::Label::new(inline(para.trim_end(), ui.available_width()))
+                .wrap()
+                .selectable(true),
+        );
+    }
+    para.clear();
+}
+
+/// `code`, **strong** and links become what they mean.
+fn inline(text: &str, width: f32) -> LayoutJob {
+    let p = theme::p();
+    let mut job = LayoutJob::default();
+    job.wrap.max_width = width;
+    let plain = TextFormat::simple(theme::ui(13.0), p.text);
+    let strong = TextFormat::simple(theme::semibold(13.0), p.text);
+    let mut code = TextFormat::simple(theme::mono(12.5), p.text);
+    code.background = p.hover;
+    let link = TextFormat::simple(theme::ui(13.0), p.link);
+    let mut rest = text;
+    while !rest.is_empty() {
+        let next = rest.find(['`', '*', '[']).unwrap_or(rest.len());
+        if next > 0 {
+            job.append(&rest[..next], 0.0, plain.clone());
+            rest = &rest[next..];
+            continue;
+        }
+        let mut took = false;
+        for (mark, f) in [("`", &code), ("**", &strong), ("*", &plain)] {
+            if let Some(r) = rest.strip_prefix(mark)
+                && let Some(end) = r.find(mark).filter(|e| *e > 0)
+            {
+                job.append(&r[..end], 0.0, f.clone());
+                rest = &r[end + mark.len()..];
+                took = true;
+                break;
+            }
+        }
+        if !took
+            && let Some(r) = rest.strip_prefix('[')
+            && let Some((name, more)) = r.split_once("](")
+            && let Some((_, after)) = more.split_once(')')
+        {
+            job.append(name, 0.0, link.clone());
+            rest = after;
+            took = true;
+        }
+        if !took {
+            let n = rest.chars().next().map_or(1, char::len_utf8);
+            job.append(&rest[..n], 0.0, plain.clone());
+            rest = &rest[n..];
+        }
+    }
+    job
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn marks_are_not_shown() {
+        assert_eq!(inline("a `b*c` **d** [e](http://f) * g", 100.0).text, "a b*c d e * g");
+        assert_eq!(inline("[open `x", 100.0).text, "[open `x");
+    }
+}

@@ -1,0 +1,975 @@
+//! The state of a running IDE, and what can be done with it. The windows
+//! draw it; only the functions here change it.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Instant, SystemTime};
+
+use daedalus_platform::env::Env;
+use daedalus_platform::ext::Registry;
+use daedalus_platform::git::{self, RepoState};
+use daedalus_platform::jobs::Jobs;
+use daedalus_platform::project::{self, Project};
+use daedalus_platform::settings::{Memory, Settings, ThemeChoice};
+use daedalus_platform::syntax::Syntaxes;
+use daedalus_platform::text::{Caret, Carets};
+use daedalus_platform::{lsp, search};
+
+use crate::code::Code;
+use crate::debug::Debug;
+use crate::diff::DiffView;
+use crate::editor::Editor;
+use crate::ext::{Action, Corner, Dialog, SettingsPage, Side};
+use crate::keys::Keymap;
+use crate::run::Runs;
+use crate::theme;
+
+pub enum Content {
+    Editor(Box<Editor>),
+    Diff(Box<DiffView>),
+    /// A file that cannot be shown as text, and why.
+    Message(String),
+    /// Only while it is being drawn.
+    Away,
+}
+
+pub struct Tab {
+    pub id: u64,
+    pub title: String,
+    pub path: Option<PathBuf>,
+    pub content: Content,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tone {
+    Info,
+    Good,
+    Warning,
+    Error,
+}
+
+/// Its words, and what they do.
+pub type NoteAction = (String, Rc<dyn Fn(&mut Ide)>);
+
+/// A message with things to do about it.
+#[derive(Clone)]
+pub struct Note {
+    pub title: String,
+    pub text: String,
+    pub tone: Tone,
+    pub actions: Vec<NoteAction>,
+    pub at: SystemTime,
+    pub since: Instant,
+    /// Shown over the window until then.
+    pub balloon: bool,
+}
+
+/// The tool windows that are open, and how large they are.
+pub struct Layout {
+    pub left: &'static str,
+    pub right: &'static str,
+    pub bottom: &'static str,
+    pub left_size: f32,
+    pub right_size: f32,
+    pub bottom_size: f32,
+    /// Gets the keyboard when it is drawn next.
+    pub focus: &'static str,
+}
+
+#[derive(Clone, Copy)]
+pub struct WindowInfo {
+    pub id: &'static str,
+    pub title: &'static str,
+    pub icon: &'static str,
+    pub side: Side,
+    pub keys: &'static str,
+}
+
+/// The found places of a usage search or a text search.
+#[derive(Default)]
+pub struct Found {
+    pub title: String,
+    pub hits: Vec<search::Hit>,
+    pub busy: bool,
+}
+
+pub struct Ide {
+    pub name: &'static str,
+    pub version: &'static str,
+    pub about: &'static str,
+    pub tile: &'static [u8],
+    pub tile_small: &'static [u8],
+    pub ctx: egui::Context,
+    pub env: Env,
+    pub settings: Settings,
+    pub memory: Memory,
+    pub registry: Arc<Registry>,
+    pub syntaxes: Arc<Syntaxes>,
+    pub actions: Rc<Vec<Action>>,
+    pub keymap: Keymap,
+    pub windows: Vec<WindowInfo>,
+    pub corners: Vec<Corner>,
+    pub settings_pages: Vec<SettingsPage>,
+    /// Every plugin: id, name, description.
+    pub plugins: Vec<(&'static str, &'static str, &'static str)>,
+    pub jobs: Jobs<Ide>,
+
+    pub project: Option<Project>,
+    /// Without trust nothing of the project is run or read by tools.
+    pub trusted: bool,
+    /// Every file worth finding.
+    pub files: Arc<Vec<PathBuf>>,
+    pub tabs: Vec<Tab>,
+    pub active: usize,
+    pub next_id: u64,
+    pub layout: Layout,
+    pub git: Option<RepoState>,
+    git_busy: bool,
+    git_again: bool,
+    pub code: Code,
+    pub runs: Runs,
+    pub debug: Debug,
+    pub notes: Vec<Note>,
+    pub dialogs: Vec<Box<dyn Dialog>>,
+    pub found: Found,
+    pub bookmarks: Vec<(PathBuf, usize)>,
+    /// Goes up when files came or went, so the tree reads them again.
+    pub tree_version: u64,
+    /// The tree shows and selects this file next.
+    pub reveal: Option<PathBuf>,
+    pub expanded: Vec<PathBuf>,
+    back: Vec<(PathBuf, usize)>,
+    forward: Vec<(PathBuf, usize)>,
+    pub focus_editor: bool,
+    pub commit_message: String,
+    /// A commit just ended, well or not.
+    pub committed: bool,
+    pub quit: bool,
+    /// A look for changed files is under way.
+    pub watching: bool,
+    /// Files in the order they were looked at.
+    pub seen: Vec<PathBuf>,
+}
+
+pub struct Setup {
+    pub name: &'static str,
+    pub version: &'static str,
+    pub about: &'static str,
+    pub tile: &'static [u8],
+    pub tile_small: &'static [u8],
+    pub registry: Registry,
+    pub actions: Vec<Action>,
+    pub windows: Vec<WindowInfo>,
+    pub corners: Vec<Corner>,
+    pub settings_pages: Vec<SettingsPage>,
+    pub plugins: Vec<(&'static str, &'static str, &'static str)>,
+}
+
+impl Ide {
+    pub fn new(ctx: egui::Context, env: Env, s: Setup) -> Self {
+        let settings = Settings::load(&env.config);
+        let memory = Memory::load(&env.config);
+        let wake = ctx.clone();
+        let syntaxes = Syntaxes::new(&s.registry);
+        let keymap = Keymap::new(&s.actions, &settings.keymap);
+        let ide = Self {
+            name: s.name,
+            version: s.version,
+            about: s.about,
+            tile: s.tile,
+            tile_small: s.tile_small,
+            ctx,
+            env,
+            settings,
+            memory,
+            registry: Arc::new(s.registry),
+            syntaxes: Arc::new(syntaxes),
+            actions: Rc::new(s.actions),
+            keymap,
+            windows: s.windows,
+            corners: s.corners,
+            settings_pages: s.settings_pages,
+            plugins: s.plugins,
+            jobs: Jobs::new(move || wake.request_repaint()),
+            project: None,
+            trusted: false,
+            files: Arc::default(),
+            tabs: Vec::new(),
+            active: 0,
+            next_id: 1,
+            layout: Layout {
+                left: "project",
+                right: "",
+                bottom: "",
+                left_size: 292.0,
+                right_size: 320.0,
+                bottom_size: 232.0,
+                focus: "",
+            },
+            git: None,
+            git_busy: false,
+            git_again: false,
+            code: Code::default(),
+            runs: Runs::default(),
+            debug: Debug::default(),
+            notes: Vec::new(),
+            dialogs: Vec::new(),
+            found: Found::default(),
+            bookmarks: Vec::new(),
+            tree_version: 0,
+            reveal: None,
+            expanded: Vec::new(),
+            back: Vec::new(),
+            forward: Vec::new(),
+            focus_editor: false,
+            commit_message: String::new(),
+            committed: false,
+            quit: false,
+            watching: false,
+            seen: Vec::new(),
+        };
+        ide.apply_look();
+        let home = ide.env.home.clone();
+        ide.jobs.run(
+            move || Env::shell_path(&home),
+            |ide, path| {
+                ide.env.add_path(path);
+                // A server may only be found now.
+                ide.code.retry_missing();
+            },
+        );
+        ide
+    }
+
+    // ---- settings -----------------------------------------------------------
+
+    pub fn apply_look(&self) {
+        let dark = match self.settings.theme {
+            ThemeChoice::Dark => true,
+            ThemeChoice::Light => false,
+            ThemeChoice::System => self.ctx.system_theme() != Some(egui::Theme::Light),
+        };
+        theme::set_dark(&self.ctx, dark);
+        self.ctx.set_zoom_factor(self.settings.zoom);
+    }
+
+    pub fn save_settings(&mut self) {
+        self.keymap = Keymap::new(&self.actions, &self.settings.keymap);
+        if let Err(e) = self.settings.save(&self.env.config) {
+            self.note(Tone::Error, "The settings were not saved", &e);
+        }
+    }
+
+    pub fn remember(&mut self) {
+        if let Some(root) = self.project.as_ref().map(|p| p.root.clone()) {
+            let mut carets = std::collections::BTreeMap::new();
+            let mut open = Vec::new();
+            for t in &self.tabs {
+                if let (Some(p), Content::Editor(e)) = (&t.path, &t.content) {
+                    open.push(p.clone());
+                    carets.insert(p.to_string_lossy().into_owned(), e.carets.primary().head);
+                }
+            }
+            let active = self.tabs.get(self.active).and_then(|t| t.path.clone());
+            let windows = [self.layout.left, self.layout.right, self.layout.bottom].map(str::to_string);
+            let run = self.runs.selected.clone();
+            let trusted = self.trusted;
+            let breakpoints = self
+                .debug
+                .breakpoints
+                .iter()
+                .map(|b| (b.file.clone(), b.line))
+                .collect();
+            let (expanded, bookmarks) = (self.expanded.clone(), self.bookmarks.clone());
+            let m = self.memory.project(&root);
+            m.open = open;
+            m.active = active;
+            m.carets = carets;
+            m.expanded = expanded;
+            m.bookmarks = bookmarks;
+            m.breakpoints = breakpoints;
+            m.windows = Some(windows);
+            m.run = run;
+            m.trusted = trusted;
+        }
+        self.memory.save(&self.env.config).ok();
+    }
+
+    // ---- messages -----------------------------------------------------------
+
+    pub fn note(&mut self, tone: Tone, title: &str, text: &str) {
+        self.note_with(tone, title, text, Vec::new());
+    }
+
+    pub fn note_with(&mut self, tone: Tone, title: &str, text: &str, actions: Vec<NoteAction>) {
+        // The same message twice is one message.
+        self.notes.retain(|n| n.title != title || n.text != text);
+        self.notes.push(Note {
+            title: title.into(),
+            text: text.trim().chars().take(1500).collect(),
+            tone,
+            actions,
+            at: SystemTime::now(),
+            since: Instant::now(),
+            balloon: true,
+        });
+        if self.notes.len() > 100 {
+            self.notes.remove(0);
+        }
+    }
+
+    // ---- projects -----------------------------------------------------------
+
+    pub fn open_project(&mut self, root: &Path) {
+        let project = match Project::open(root) {
+            Ok(p) => p,
+            Err(e) => {
+                self.memory.recent.retain(|r| r != root);
+                self.note(Tone::Error, "The project was not opened", &e);
+                return;
+            }
+        };
+        if self.project.is_some() && !self.close_project() {
+            return;
+        }
+        self.memory.opened(&project.root);
+        let m = self.memory.project(&project.root).clone();
+        self.trusted = m.trusted;
+        self.expanded = if m.expanded.is_empty() {
+            vec![project.root.clone()]
+        } else {
+            m.expanded
+        };
+        self.bookmarks = m.bookmarks;
+        self.runs.selected = m.run;
+        for (file, line) in &m.breakpoints {
+            self.debug.toggle(file, *line);
+        }
+        if let Some(w) = m.windows {
+            let find = |id: &str| self.windows.iter().find(|w| w.id == id).map_or("", |w| w.id);
+            // What runs is gone, so its window stays closed.
+            (self.layout.left, self.layout.right, self.layout.bottom) = (find(&w[0]), find(&w[1]), "");
+        }
+        self.project = Some(project);
+        for p in m.open.iter().filter(|p| p.is_file()) {
+            self.open(p);
+            let at = m.carets.get(&*p.to_string_lossy()).copied();
+            if let (Some(at), Some(e)) = (at, self.editor_mut()) {
+                e.go_to(at);
+            }
+        }
+        if let Some(i) = self.tabs.iter().position(|t| t.path.is_some() && t.path == m.active) {
+            self.active = i;
+        }
+        self.back.clear();
+        self.forward.clear();
+        self.files_changed();
+        self.remember();
+        if !self.trusted {
+            self.dialogs.push(Box::new(crate::dialogs::Trust));
+        }
+    }
+
+    /// `false` if something is unsaved and the user must decide first.
+    pub fn close_project(&mut self) -> bool {
+        self.save_all();
+        if self
+            .tabs
+            .iter()
+            .any(|t| matches!(&t.content, Content::Editor(e) if e.buffer.is_dirty()))
+        {
+            self.note(Tone::Error, "The project stays open", "A file could not be saved.");
+            return false;
+        }
+        self.remember();
+        self.runs.stop_all();
+        self.code.restart();
+        self.debug = Debug::default();
+        self.tabs.clear();
+        self.active = 0;
+        self.project = None;
+        self.git = None;
+        self.files = Arc::default();
+        self.found = Found::default();
+        self.seen.clear();
+        self.commit_message.clear();
+        true
+    }
+
+    pub fn trust(&mut self) {
+        self.trusted = true;
+        self.remember();
+        self.files_changed();
+    }
+
+    /// Reads the file list, the run configurations and Git again.
+    pub fn files_changed(&mut self) {
+        self.tree_version += 1;
+        let Some(p) = self.project.clone() else { return };
+        let registry = self.registry.clone();
+        self.jobs.run(
+            move || {
+                let files = search::files(&p.root, &registry.generated_dirs);
+                let runs = p.runs(&registry);
+                (p, files, runs)
+            },
+            |ide, (p, files, runs)| {
+                if ide.project.as_ref() == Some(&p) {
+                    ide.files = Arc::new(files);
+                    ide.runs.set_configs(runs);
+                }
+            },
+        );
+        self.refresh_git();
+    }
+
+    pub fn refresh_git(&mut self) {
+        let Some(root) = self.project.as_ref().map(|p| p.root.clone()) else {
+            return;
+        };
+        if self.git_busy {
+            self.git_again = true;
+            return;
+        }
+        self.git_busy = true;
+        self.jobs.run(
+            move || (git::state(&root), root),
+            |ide, (state, root)| {
+                ide.git_busy = false;
+                if ide.project.as_ref().is_some_and(|p| p.root == root) {
+                    let head = |g: &Option<RepoState>| g.as_ref().map(|g| (g.branch.clone(), g.ahead, g.has_commits));
+                    let moved = head(&ide.git) != head(&state);
+                    ide.git = state;
+                    if moved {
+                        for t in &mut ide.tabs {
+                            if let Content::Editor(e) = &mut t.content {
+                                e.head = None;
+                            }
+                        }
+                    }
+                }
+                if std::mem::take(&mut ide.git_again) {
+                    ide.refresh_git();
+                }
+            },
+        );
+    }
+
+    /// Runs `git` off the UI thread and says how it went.
+    pub fn git_run(&mut self, args: &[&str], done: &str) {
+        let Some(root) = self.git.as_ref().map(|g| g.root.clone()) else {
+            return;
+        };
+        let (env, args, done) = (
+            self.env.clone(),
+            args.iter().map(|a| (*a).to_string()).collect::<Vec<_>>(),
+            done.to_string(),
+        );
+        self.save_all();
+        self.jobs.run(
+            move || git::run(&env, &root, &args.iter().map(String::as_str).collect::<Vec<_>>()),
+            move |ide, r| {
+                match r {
+                    Ok(_) if done.is_empty() => {}
+                    Ok(_) => ide.note(Tone::Good, &done, ""),
+                    Err(e) => ide.note(Tone::Error, "Git could not do that", &e),
+                }
+                ide.reload_changed();
+                ide.files_changed();
+            },
+        );
+    }
+
+    // ---- tabs and files -----------------------------------------------------
+
+    pub fn editor(&self) -> Option<&Editor> {
+        match self.tabs.get(self.active).map(|t| &t.content) {
+            Some(Content::Editor(e)) => Some(e),
+            _ => None,
+        }
+    }
+
+    pub fn editor_mut(&mut self) -> Option<&mut Editor> {
+        match self.tabs.get_mut(self.active).map(|t| &mut t.content) {
+            Some(Content::Editor(e)) => Some(e),
+            _ => None,
+        }
+    }
+
+    pub fn editor_of(&mut self, path: &Path) -> Option<&mut Editor> {
+        self.tabs.iter_mut().find_map(|t| match &mut t.content {
+            Content::Editor(e) if e.path == path => Some(&mut **e),
+            _ => None,
+        })
+    }
+
+    pub fn active_path(&self) -> Option<PathBuf> {
+        self.tabs.get(self.active).and_then(|t| t.path.clone())
+    }
+
+    /// Opens a file in a tab, or shows the tab it has.
+    pub fn open(&mut self, path: &Path) {
+        self.push_place();
+        self.saw(path);
+        if let Some(i) = self
+            .tabs
+            .iter()
+            .position(|t| t.path.as_deref() == Some(path) && !matches!(t.content, Content::Diff(_)))
+        {
+            self.active = i;
+            self.focus_editor = true;
+            return;
+        }
+        let content = match project::read_text(path) {
+            Ok(text) => Content::Editor(Box::new(Editor::new(path, &text, &self.registry, &self.syntaxes))),
+            Err(e) => Content::Message(e),
+        };
+        let title = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        self.add_tab(title, Some(path.to_path_buf()), content);
+        self.focus_editor = true;
+    }
+
+    fn saw(&mut self, path: &Path) {
+        self.seen.retain(|p| p != path);
+        self.seen.push(path.to_path_buf());
+        if self.seen.len() > 60 {
+            self.seen.remove(0);
+        }
+    }
+
+    pub fn add_tab(&mut self, title: String, path: Option<PathBuf>, content: Content) {
+        let id = self.next_id;
+        self.next_id += 1;
+        let at = if self.tabs.is_empty() {
+            0
+        } else {
+            (self.active + 1).min(self.tabs.len())
+        };
+        self.tabs.insert(
+            at,
+            Tab {
+                id,
+                title,
+                path,
+                content,
+            },
+        );
+        self.active = at;
+    }
+
+    /// Opens a file at a line and column (from 0).
+    pub fn open_at(&mut self, path: &Path, line: usize, col: usize) {
+        self.open(path);
+        if let Some(e) = self.editor_mut() {
+            let at = e.buffer.pos(line, col);
+            e.go_to(at);
+        }
+    }
+
+    pub fn open_location(&mut self, l: &lsp::Location) {
+        self.open(&l.path);
+        if let Some(e) = self.editor_mut() {
+            let at = l.range.start.at(&e.buffer);
+            e.go_to(at);
+        }
+    }
+
+    pub fn show_diff(&mut self, title: &str, path: &Path, old: &str, new: &str, left: &str, right: &str) {
+        let view = DiffView::new(path, old, new, left, right, &self.registry, &self.syntaxes);
+        if let Some(i) = self
+            .tabs
+            .iter()
+            .position(|t| matches!(t.content, Content::Diff(_)) && t.title == title)
+        {
+            self.tabs[i].content = Content::Diff(Box::new(view));
+            self.active = i;
+        } else {
+            self.add_tab(title.into(), Some(path.to_path_buf()), Content::Diff(Box::new(view)));
+        }
+    }
+
+    /// Closes a tab; its file is saved first.
+    pub fn close_tab(&mut self, i: usize) {
+        if i >= self.tabs.len() || !self.save_tab(i) {
+            return;
+        }
+        let t = self.tabs.remove(i);
+        if let (Some(p), Content::Editor(_)) = (&t.path, &t.content) {
+            self.code.closed(p);
+        }
+        if self.active > i || self.active >= self.tabs.len() {
+            self.active = self.active.saturating_sub(1);
+        }
+        self.focus_editor = true;
+    }
+
+    /// `false` if it could not be saved.
+    fn save_tab(&mut self, i: usize) -> bool {
+        let s = &self.settings;
+        let (trim, newline) = (s.trim_on_save, s.final_newline);
+        let Some(Tab {
+            content: Content::Editor(e),
+            ..
+        }) = self.tabs.get_mut(i)
+        else {
+            return true;
+        };
+        if !e.buffer.is_dirty() {
+            return true;
+        }
+        e.tidy_for_save(trim, newline, &self.syntaxes);
+        let path = e.path.clone();
+        match project::write_file(&path, &e.buffer.to_disk()) {
+            Ok(()) => {
+                e.buffer.mark_saved();
+                e.disk_time = project::modified(&path);
+                self.code.saved(&path);
+                true
+            }
+            Err(err) => {
+                self.note(Tone::Error, "The file was not saved", &err);
+                false
+            }
+        }
+    }
+
+    pub fn save(&mut self) {
+        if self.settings.format_on_save
+            && self
+                .code
+                .can(self.active_path().as_deref(), "documentFormattingProvider")
+        {
+            crate::code::format(self, true);
+            return;
+        }
+        self.save_now(self.active);
+    }
+
+    pub fn save_now(&mut self, i: usize) {
+        self.save_tab(i);
+        self.after_save();
+    }
+
+    fn after_save(&mut self) {
+        self.refresh_git();
+        // A saved file may hold run configurations.
+        let Some(p) = self.project.clone() else { return };
+        let registry = self.registry.clone();
+        self.jobs.run(
+            move || (p.runs(&registry), p),
+            |ide, (runs, p)| {
+                if ide.project.as_ref() == Some(&p) {
+                    ide.runs.set_configs(runs);
+                }
+            },
+        );
+    }
+
+    pub fn save_all(&mut self) {
+        let mut any = false;
+        for i in 0..self.tabs.len() {
+            if matches!(&self.tabs[i].content, Content::Editor(e) if e.buffer.is_dirty()) {
+                any = true;
+                self.save_tab(i);
+            }
+        }
+        if any {
+            self.after_save();
+        }
+    }
+
+    /// Takes over files that another program changed.
+    pub fn reload_changed(&mut self) {
+        let mut lost = Vec::new();
+        for t in &mut self.tabs {
+            let Content::Editor(e) = &mut t.content else { continue };
+            let now = project::modified(&e.path);
+            if now == e.disk_time {
+                continue;
+            }
+            e.disk_time = now;
+            if now.is_none() {
+                continue;
+            }
+            let Ok(text) = project::read_text(&e.path) else {
+                continue;
+            };
+            if !e.buffer.is_dirty() {
+                e.set_text(&text, &self.syntaxes);
+                e.buffer.mark_saved();
+            } else if text != e.buffer.to_disk() {
+                lost.push(e.path.clone());
+            }
+        }
+        for path in lost {
+            let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            let p = path.clone();
+            let load = Rc::new(move |ide: &mut Self| {
+                let syntaxes = ide.syntaxes.clone();
+                if let (Ok(text), Some(e)) = (project::read_text(&p), ide.editor_of(&p)) {
+                    e.set_text(&text, &syntaxes);
+                    e.buffer.mark_saved();
+                }
+            });
+            self.note_with(
+                Tone::Warning,
+                &format!("{name} was changed by another program"),
+                "Your version is in the editor and will replace it when you save.",
+                vec![("Load the version on disk".into(), load)],
+            );
+        }
+    }
+
+    /// A file or folder got a new name: tabs and bookmarks follow it.
+    pub fn moved(&mut self, from: &Path, to: &Path) {
+        let follow = |p: &Path| {
+            p.strip_prefix(from).ok().map(|r| {
+                if r.as_os_str().is_empty() {
+                    to.to_path_buf()
+                } else {
+                    to.join(r)
+                }
+            })
+        };
+        for t in &mut self.tabs {
+            let Some(new) = t.path.as_deref().and_then(follow) else {
+                continue;
+            };
+            if let Some(old) = t.path.replace(new.clone()) {
+                self.code.closed(&old);
+            }
+            t.title = new.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            if let Content::Editor(e) = &mut t.content {
+                e.renamed(&new, &self.registry, &self.syntaxes);
+            }
+        }
+        for b in &mut self.bookmarks {
+            if let Some(n) = follow(&b.0) {
+                b.0 = n;
+            }
+        }
+        for e in &mut self.expanded {
+            if let Some(n) = follow(e) {
+                *e = n;
+            }
+        }
+        self.files_changed();
+    }
+
+    /// Moves a file to the IDE's trash. The message can bring it back.
+    pub fn delete(&mut self, path: &Path) {
+        for i in (0..self.tabs.len()).rev() {
+            if self.tabs[i].path.as_deref().is_some_and(|p| p.starts_with(path)) {
+                self.close_tab(i);
+            }
+        }
+        match project::to_trash(path, &self.env.data.join("trash")) {
+            Ok(kept) => {
+                let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                let back = path.to_path_buf();
+                let undo = Rc::new(move |ide: &mut Self| {
+                    if back.exists()
+                        || std::fs::rename(&kept, &back)
+                            .or_else(|_| project::copy(&kept, &back))
+                            .is_err()
+                    {
+                        ide.note(
+                            Tone::Error,
+                            "It was not brought back",
+                            &format!("It is kept in {}", kept.display()),
+                        );
+                    }
+                    ide.files_changed();
+                });
+                self.note_with(
+                    Tone::Info,
+                    &format!("{name} was deleted"),
+                    "",
+                    vec![("Bring back".into(), undo)],
+                );
+            }
+            Err(e) => self.note(Tone::Error, "It was not deleted", &e),
+        }
+        self.files_changed();
+    }
+
+    // ---- going back and forward ---------------------------------------------
+
+    fn place(&self) -> Option<(PathBuf, usize)> {
+        self.editor().map(|e| (e.path.clone(), e.carets.primary().head))
+    }
+
+    /// Remembers where the caret is before it jumps.
+    pub fn push_place(&mut self) {
+        if let Some(p) = self.place()
+            && self.back.last() != Some(&p)
+        {
+            self.back.push(p);
+            self.forward.clear();
+            if self.back.len() > 200 {
+                self.back.remove(0);
+            }
+        }
+    }
+
+    pub fn go_back(&mut self, forward: bool) {
+        let here = self.place();
+        let (from, to) = if forward {
+            (&mut self.forward, &mut self.back)
+        } else {
+            (&mut self.back, &mut self.forward)
+        };
+        while let Some(p) = from.pop() {
+            if Some(&p) == here.as_ref() || !p.0.is_file() {
+                continue;
+            }
+            to.extend(here);
+            let keep = (std::mem::take(&mut self.back), std::mem::take(&mut self.forward));
+            self.open(&p.0);
+            if let Some(e) = self.editor_mut() {
+                e.go_to(p.1);
+            }
+            (self.back, self.forward) = keep;
+            return;
+        }
+    }
+
+    // ---- tool windows -------------------------------------------------------
+
+    fn slot(&mut self, side: Side) -> &mut &'static str {
+        match side {
+            Side::Left => &mut self.layout.left,
+            Side::Right => &mut self.layout.right,
+            Side::Bottom => &mut self.layout.bottom,
+        }
+    }
+
+    pub fn show_window(&mut self, id: &'static str) {
+        if let Some(side) = self.windows.iter().find(|w| w.id == id).map(|w| w.side) {
+            *self.slot(side) = id;
+            self.layout.focus = id;
+        }
+    }
+
+    pub fn toggle_window(&mut self, id: &'static str) {
+        let Some(side) = self.windows.iter().find(|w| w.id == id).map(|w| w.side) else {
+            return;
+        };
+        let slot = self.slot(side);
+        if *slot == id {
+            *slot = "";
+            self.focus_editor = true;
+        } else {
+            self.show_window(id);
+        }
+    }
+
+    // ---- actions ------------------------------------------------------------
+
+    pub fn run_action(&mut self, id: &str) {
+        let a = self.actions.iter().find(|a| a.id == id).cloned();
+        if let Some(a) = a.filter(|a| (a.enabled)(self)) {
+            (a.run)(self);
+        }
+    }
+
+    pub fn keys_of(&self, id: &str) -> String {
+        self.actions
+            .iter()
+            .position(|a| a.id == id)
+            .map(|i| self.keymap.text(i))
+            .unwrap_or_default()
+    }
+
+    pub fn toggle_bookmark(&mut self) {
+        let Some((path, line)) = self.editor().map(|e| (e.path.clone(), e.line())) else {
+            return;
+        };
+        match self.bookmarks.iter().position(|b| b.0 == path && b.1 == line) {
+            Some(i) => {
+                self.bookmarks.remove(i);
+            }
+            None => self.bookmarks.push((path, line)),
+        }
+    }
+
+    /// Changes several files: open ones in their editor, others on disk.
+    pub fn apply_edits(&mut self, all: Vec<(PathBuf, Vec<lsp::TextEdit>)>) {
+        let syntaxes = self.syntaxes.clone();
+        let mut failed = Vec::new();
+        let mut on_disk = false;
+        for (path, edits) in all {
+            if let Some(e) = self.editor_of(&path) {
+                e.apply(&edits, &syntaxes);
+                continue;
+            }
+            // Only files of this project.
+            let ours = self.project.as_ref().is_some_and(|p| path.starts_with(&p.root));
+            let done = if ours {
+                project::read_text(&path).and_then(|t| {
+                    let mut b = daedalus_platform::text::Buffer::new(&t);
+                    let mut c = Carets::one(Caret::at(0));
+                    let edits = lsp::to_edits(&b, &edits);
+                    b.apply(edits, &mut c, daedalus_platform::text::EditKind::Other);
+                    project::write_file(&path, &b.to_disk())
+                })
+            } else {
+                Err(format!("{} is not in this project", path.display()))
+            };
+            on_disk = true;
+            failed.extend(done.err());
+        }
+        if !failed.is_empty() {
+            self.note(Tone::Error, "Not every file was changed", &failed.join("\n"));
+        }
+        if on_disk {
+            self.refresh_git();
+        }
+    }
+
+    /// Called every frame.
+    pub fn tick(&mut self) {
+        for then in self.jobs.ready() {
+            then(self);
+        }
+        crate::code::tick(self);
+        if let Some(p) = self.active_path().filter(|p| self.seen.last() != Some(p)) {
+            self.saw(&p);
+        }
+        crate::run::tick(self);
+        if !self.watching && self.project.is_some() {
+            self.watching = true;
+            crate::run::watch(self);
+        }
+        for t in &mut self.tabs {
+            let Content::Editor(e) = &mut t.content else { continue };
+            if e.head.is_none() {
+                e.head = Some(git::head_text(&e.path));
+                e.marks_version = None;
+            }
+            for (from, by) in e.shifts.drain(..) {
+                let marks = self.bookmarks.iter_mut().filter(|b| b.0 == e.path).map(|b| &mut b.1);
+                let breaks = self
+                    .debug
+                    .breakpoints
+                    .iter_mut()
+                    .filter(|b| b.file == e.path)
+                    .map(|b| &mut b.line);
+                marks.chain(breaks).for_each(|l| crate::editor::move_line(l, from, by));
+            }
+        }
+    }
+
+    /// Colour of a file by its state in Git.
+    pub fn file_color(&self, path: &Path, colors: &HashMap<PathBuf, git::Kind>) -> egui::Color32 {
+        let p = theme::p();
+        match colors.get(path) {
+            Some(git::Kind::Modified | git::Kind::Renamed) => p.blue,
+            Some(git::Kind::Added) => p.green,
+            Some(git::Kind::Untracked | git::Kind::Conflict) => p.red,
+            _ => p.text,
+        }
+    }
+}
