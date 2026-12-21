@@ -204,7 +204,7 @@ pub fn token(t: Token) -> Color32 {
         Token::String => c(0x6aab73, 0x0b7a1e),
         Token::Escape => c(0xcf8e6d, 0x0a34b0),
         Token::Number => c(0x2aacb8, 0x1750eb),
-        Token::Comment => c(0x7f838c, 0x6a6f7b),
+        Token::Comment => c(0x888c95, 0x6a6f7b),
         Token::Function => c(0x56a8f5, 0x00627a),
         Token::Type => c(0xbcbec4, 0x14161a),
         Token::Constant => c(0xc77dbb, 0x871094),
@@ -367,8 +367,12 @@ pub fn set_dark(ctx: &egui::Context, dark: bool) {
 mod tests {
     use super::*;
 
+    /// The theme is one for the whole program.
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn everything_is_readable_in_every_product_colour() {
+        let _one = ONE.lock();
         for accent in [0x5b7bff, 0xe08a55, 0x3f5fbf, 0xc4f042, 0xf5d76e, 0x2ba84a, 0xff4f8b] {
             for p in make(rgb(accent)) {
                 let name = format!("{accent:x} dark={}", p.dark);
@@ -388,6 +392,7 @@ mod tests {
 
     #[test]
     fn code_is_readable() {
+        let _one = ONE.lock();
         for dark in [false, true] {
             DARK.store(dark, Ordering::Relaxed);
             for t in [

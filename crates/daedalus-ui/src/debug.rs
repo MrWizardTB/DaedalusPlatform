@@ -47,6 +47,14 @@ impl Session {
         }
     }
 
+    /// Shows the nearest variables of the chosen frame.
+    pub fn open_scope(&mut self) {
+        let near = self.frames.get(self.frame).and_then(|f| f.scopes.first()?.reference.clone());
+        if let Some(r) = near.filter(|r| !self.open.contains(r)) {
+            self.expand(&r);
+        }
+    }
+
     pub fn evaluate(&mut self, text: &str) {
         self.asked.push((text.into(), None));
         self.send(DebugCommand::Evaluate {
@@ -146,6 +154,7 @@ fn receive(ide: &mut Ide, id: u64, e: DebugEvent) {
             s.frame = s.frames.iter().position(own).unwrap_or(0);
             s.children.clear();
             s.open.clear();
+            s.open_scope();
             ide.show_window("debug");
             show_frame(ide);
         }

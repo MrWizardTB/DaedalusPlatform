@@ -343,9 +343,12 @@ impl Editor {
                 if let Some(f) = lang.and_then(|l| l.on_type)
                     && let Some(add) = f(&self.buffer.slice(0..head), ch)
                 {
+                    // Behind the caret, or with it where "|" stands.
+                    let to = add.find('|').map_or(0, |i| add[..i].chars().count());
+                    let add = add.replacen('|', "", 1);
                     self.edit(syntaxes, |b, c, _| {
                         b.apply(vec![Edit::new(head..head, add)], c, EditKind::Typing);
-                        *c = Carets::one(Caret::at(head));
+                        *c = Carets::one(Caret::at(head + to));
                     });
                 }
             }

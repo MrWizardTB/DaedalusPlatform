@@ -347,7 +347,7 @@ impl ToolWindow for Debug {
 
 fn frames(ui: &mut Ui, s: &mut Session, reason: &str) -> bool {
     let p = theme::p();
-    let mut jump = false;
+    let mut to = None;
     ui.spacing_mut().item_spacing.y = 0.0;
     ui.add_space(4.0);
     crate::shell::label(ui, reason);
@@ -378,12 +378,15 @@ fn frames(ui: &mut Ui, s: &mut Session, reason: &str) -> bool {
                 r.right() - t.right() - 24.0,
             );
             if resp.clicked() {
-                s.frame = i;
-                jump = true;
+                to = Some(i);
             }
         }
     });
-    jump
+    if let Some(i) = to {
+        s.frame = i;
+        s.open_scope();
+    }
+    to.is_some()
 }
 
 fn values(ui: &mut Ui, s: &mut Session, ask: &mut String) {

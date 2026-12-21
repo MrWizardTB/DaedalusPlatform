@@ -42,6 +42,7 @@ pub struct Language {
     pub keywords: &'static [&'static str],
     pub icon: Option<FileIcon>,
     /// Text to add behind the caret after typing a character: closing tags.
+    /// The caret goes to a `|` in it.
     /// Gets the file up to the caret, with the character.
     pub on_type: Option<fn(before: &str, typed: char) -> Option<String>>,
     /// Tab after an abbreviation: how many characters it replaces, and the
