@@ -763,9 +763,6 @@ fn keyboard(ui: &Ui, ed: &mut Editor, ide: &mut Ide) {
     for e in events {
         match e {
             Event::Text(t) if !t.is_empty() => {
-                if ui.input(|i| i.modifiers.command && !i.modifiers.alt) {
-                    continue;
-                }
                 ed.fixes = None;
                 ed.type_text(&t, &s);
                 if let Some(ch) = ed.typed.take() {

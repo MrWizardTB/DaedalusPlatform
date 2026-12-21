@@ -7,7 +7,7 @@ use egui::{Event, IconData, Key, Rect, Ui, ViewportCommand, vec2};
 
 use crate::ext::{Extensions, Product, ToolWindow};
 use crate::ide::{Ide, Setup, WindowInfo};
-use crate::keys::{DoubleShift, Shortcut};
+use crate::keys::{DoubleShift, Shortcut, after_typing};
 use crate::{actions, dialogs, icons, shell, theme, welcome, windows};
 
 pub struct App {
@@ -18,6 +18,8 @@ pub struct App {
     was_focused: bool,
     /// Seconds since the start, for the splash.
     splash: Option<f64>,
+    /// Input for the next frame.
+    later: Vec<Event>,
 }
 
 /// Runs the IDE until its window closes.
@@ -164,6 +166,7 @@ impl App {
             title: String::new(),
             was_focused: true,
             splash: Some(0.0),
+            later: Vec::new(),
         }
     }
 
@@ -209,13 +212,15 @@ impl App {
                 }
                 (a.run)(&mut self.ide);
                 ui.input_mut(|i| {
-                    i.events
-                        .retain(|e| !matches!(e, Event::Key { key: k, pressed: true, .. } if *k == key))
+                    let pressed = |e: &Event| matches!(e, Event::Key { key: k, pressed: true, .. } if *k == key);
+                    if let Some(n) = i.events.iter().position(pressed) {
+                        i.events.remove(n);
+                        // The letter of an Alt shortcut must not be typed as well.
+                        if s.alt && matches!(i.events.get(n), Some(Event::Text(_))) {
+                            i.events.remove(n);
+                        }
+                    }
                 });
-                // The letter of an Alt shortcut must not be typed as well.
-                if s.alt {
-                    ui.input_mut(|i| i.events.retain(|e| !matches!(e, Event::Text(_))));
-                }
                 break;
             }
         }
@@ -223,6 +228,16 @@ impl App {
 }
 
 impl eframe::App for App {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        let mut events = std::mem::take(&mut self.later);
+        events.append(&mut input.events);
+        self.later = after_typing(&mut events);
+        input.events = events;
+        if !self.later.is_empty() {
+            ctx.request_repaint();
+        }
+    }
+
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
         self.ide.tick();
         self.keys(ui);

@@ -115,6 +115,29 @@ impl Keymap {
     }
 }
 
+/// In a slow moment one frame can hold letters and the shortcut pressed after
+/// them. Shortcuts run first in a frame, so the shortcut and all after it is
+/// cut off for the next one: Ctrl+S must save the last letter too.
+pub fn after_typing(events: &mut Vec<Event>) -> Vec<Event> {
+    let command = |e: &Event| match e {
+        Event::Key {
+            pressed: true,
+            modifiers: m,
+            ..
+        } => m.ctrl || m.command || m.alt,
+        Event::Copy | Event::Cut | Event::Paste(_) => true,
+        _ => false,
+    };
+    let typed = events
+        .iter()
+        .position(|e| matches!(e, Event::Text(_) | Event::Ime(_)))
+        .unwrap_or(events.len());
+    match events[typed..].iter().position(command) {
+        Some(n) => events.split_off(typed + n),
+        None => Vec::new(),
+    }
+}
+
 /// Notices Shift pressed twice, with nothing in between.
 #[derive(Default)]
 pub struct DoubleShift {
@@ -175,6 +198,25 @@ mod tests {
         };
         assert_eq!(k.find(typed), vec![0]);
         assert!(k.find(Shortcut { ctrl: false, ..typed }).is_empty());
+    }
+
+    #[test]
+    fn a_shortcut_waits_for_the_letters_before_it() {
+        let key = |modifiers| Event::Key {
+            key: Key::S,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        let text = || Event::Text("e".into());
+        let mut all = vec![key(Modifiers::NONE), text(), key(Modifiers::CTRL), text()];
+        assert_eq!(after_typing(&mut all), vec![key(Modifiers::CTRL), text()]);
+        assert_eq!(all, vec![key(Modifiers::NONE), text()]);
+        // Nothing waits for ever, and a lone shortcut does not wait.
+        let mut rest = vec![key(Modifiers::CTRL), text()];
+        assert!(after_typing(&mut rest).is_empty());
+        assert_eq!(rest.len(), 2);
     }
 
     #[test]
