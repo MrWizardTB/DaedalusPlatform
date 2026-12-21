@@ -241,6 +241,8 @@ fn receive(ide: &mut Ide, i: usize, m: Incoming) {
                 let id = ide.code.servers[i].id;
                 if let Some(e) = path.and_then(|p| ide.editor_of(&p)) {
                     e.problems.insert(id, lsp::diagnostics(&params));
+                    // The server knows more now, for example new packages.
+                    e.hints_for = None;
                 }
             }
         }

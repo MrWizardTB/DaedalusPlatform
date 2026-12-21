@@ -320,6 +320,7 @@ fn sub_menu(ui: &mut Ui, name: &str, add: impl FnOnce(&mut Ui)) {
         theme::p().dim,
     );
     egui::containers::menu::SubMenu::default().show(ui, &r, |ui| {
+        ui.set_max_width(330.0);
         ui.spacing_mut().item_spacing.y = 0.0;
         add(ui);
     });

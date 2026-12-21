@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Format, lint and tests of the platform and every product beside it.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+safe=$PWD/scripts/cargo-safe
+for d in . ../Daedalus*/; do
+  [ "$(cd "$d" && pwd)" = "$PWD" ] && [ "$d" != . ] && continue
+  [ -f "$d/Cargo.toml" ] || continue
+  echo "== $(basename "$(cd "$d" && pwd)")"
+  (cd "$d" && "$safe" fmt --check && "$safe" clippy -q --all-targets -- -D warnings && "$safe" test -q)
+done

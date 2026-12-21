@@ -498,7 +498,9 @@ fn squiggles(painter: &egui::Painter, ed: &Editor, rows: &[(usize, Line)], left:
             let c0 = if *l == d.range.start.line {
                 d.range.start.at(&ed.buffer) - base
             } else {
-                0
+                // Not under the indentation.
+                let text = ed.buffer.line_text(*l);
+                text.chars().take_while(|c| c.is_whitespace()).count()
             };
             let c1 = if *l == d.range.end.line {
                 d.range.end.at(&ed.buffer) - base

@@ -91,7 +91,7 @@ def focus():
 
 
 def shot(name):
-    subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "x11grab", "-video_size",
+    subprocess.run([os.environ.get("FFMPEG") or "ffmpeg", "-loglevel", "error", "-y", "-f", "x11grab", "-video_size",
                     os.environ.get("SIZE", "1440x900"), "-i", os.environ["DISPLAY"], "-frames:v", "1", name])
 
 
