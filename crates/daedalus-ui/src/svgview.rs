@@ -32,9 +32,55 @@ struct Drawn {
     picture: Result<(TextureHandle, egui::Vec2), String>,
 }
 
+/// The fonts an SVG's text is drawn with: this computer's, and the IDE's own, found
+/// once, the first time a picture has text.
+fn fonts() -> std::sync::Arc<usvg::fontdb::Database> {
+    static FONTS: std::sync::OnceLock<std::sync::Arc<usvg::fontdb::Database>> = std::sync::OnceLock::new();
+    FONTS
+        .get_or_init(|| {
+            let mut db = usvg::fontdb::Database::new();
+            db.load_system_fonts();
+            db.load_font_data(include_bytes!("../../../assets/fonts/Inter-Regular.ttf").to_vec());
+            db.load_font_data(include_bytes!("../../../assets/fonts/JetBrainsMono-Regular.ttf").to_vec());
+            let has = |name: &str| db.faces().any(|f| f.families.iter().any(|(n, _)| n == name));
+            let first = |names: &[&str], or: &str| {
+                names
+                    .iter()
+                    .find(|n| has(n))
+                    .map_or(or.to_string(), |n| (*n).to_string())
+            };
+            // As browsers on Linux do; a picture that names no font, or one this computer
+            // lacks, ends at the serif one.
+            let serif = first(
+                &["Times New Roman", "Liberation Serif", "Noto Serif", "DejaVu Serif"],
+                "Inter",
+            );
+            let sans = first(&["Arial", "Liberation Sans", "Noto Sans", "DejaVu Sans"], "Inter");
+            let mono = first(
+                &["DejaVu Sans Mono", "Liberation Mono", "Noto Sans Mono"],
+                "JetBrains Mono",
+            );
+            db.set_serif_family(serif);
+            db.set_sans_serif_family(sans);
+            db.set_monospace_family(mono);
+            std::sync::Arc::new(db)
+        })
+        .clone()
+}
+
+/// How to read an SVG: with the fonts only when it has text, so a picture without
+/// any never waits for them.
+pub fn options(text: &str) -> usvg::Options<'static> {
+    let mut o = usvg::Options::default();
+    if text.contains("<text") {
+        o.fontdb = fonts();
+    }
+    o
+}
+
 /// The picture an SVG text draws, fitted into `px`, with its own size.
 pub fn draw(text: &str, px: [u32; 2]) -> Result<(ColorImage, egui::Vec2), String> {
-    let tree = usvg::Tree::from_str(text, &usvg::Options::default()).map_err(|e| e.to_string())?;
+    let tree = usvg::Tree::from_str(text, &options(text)).map_err(|e| e.to_string())?;
     let s = tree.size();
     let size = vec2(s.width(), s.height());
     let k = (px[0] as f32 / s.width()).min(px[1] as f32 / s.height());
@@ -114,15 +160,10 @@ pub fn show(ui: &mut Ui, e: &mut editor::Editor, ide: &mut Ide, body: Rect) {
                     theme::medium(14.0),
                     p.text,
                 );
-                widgets::text(
-                    ui.painter(),
-                    c + vec2(-room.width() / 2.0 + 8.0, 12.0),
-                    Align2::LEFT_CENTER,
-                    &why,
-                    theme::ui(12.0),
-                    p.dim,
-                    room.width() - 16.0,
-                );
+                let mut job = egui::text::LayoutJob::simple(why.clone(), theme::ui(12.0), p.dim, room.width() - 32.0);
+                job.halign = egui::Align::Center;
+                let galley = ui.painter().layout_job(job);
+                ui.painter().galley(pos2(c.x, c.y + 4.0), galley, p.dim);
             }
         }
     } else {
@@ -220,6 +261,15 @@ fn picture_of(ui: &Ui, e: &editor::Editor, room: Rect) -> Result<(TextureHandle,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_in_a_picture_is_drawn() {
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 60"><text x="10" y="45" font-size="40" font-family="Arial" fill="#000">Shop</text></svg>"##;
+        let (image, size) = draw(svg, [200, 200]).unwrap();
+        assert_eq!((image.resolution(), size), ([200, 60], vec2(200.0, 60.0)));
+        let inked = image.pixels().iter().filter(|c| c.a() > 0).count();
+        assert!(inked > 300, "the word is drawn: {inked} pixels");
+    }
 
     #[test]
     fn a_picture_is_fitted_and_a_broken_one_says_why() {

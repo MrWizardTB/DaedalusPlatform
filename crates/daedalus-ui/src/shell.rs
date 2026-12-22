@@ -140,10 +140,10 @@ pub fn project_badge(p: &Painter, rect: Rect, folder: &std::path::Path) {
         let id = egui::Id::unique(("project logo", &file, at, px));
         let texture = p.ctx().data(|d| d.get_temp::<Option<egui::TextureHandle>>(id));
         let texture = texture.unwrap_or_else(|| {
-            let made = std::fs::read(&file)
+            let made = std::fs::read_to_string(&file)
                 .ok()
-                .and_then(|b| crate::icons::rasterize(&b, (px, px), false))
-                .map(|i| {
+                .and_then(|text| crate::svgview::draw(&text, [px, px]).ok())
+                .map(|(i, _)| {
                     p.ctx()
                         .load_texture(file.to_string_lossy(), i, egui::TextureOptions::LINEAR)
                 });
@@ -151,8 +151,12 @@ pub fn project_badge(p: &Painter, rect: Rect, folder: &std::path::Path) {
             made
         });
         if let Some(t) = texture {
+            // A logo that is not square keeps its shape, in the middle of the square.
+            let [w, h] = t.resolution().map(|n| n as f32);
+            let k = (rect.width() / w).min(rect.height() / h);
+            let at = Rect::from_center_size(rect.center(), egui::vec2(w * k, h * k));
             let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-            p.image(t.id(), rect, uv, Color32::WHITE);
+            p.image(t.id(), at, uv, Color32::WHITE);
             return;
         }
     }
