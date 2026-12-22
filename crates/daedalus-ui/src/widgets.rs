@@ -31,7 +31,7 @@ pub fn text(p: &Painter, at: Pos2, align: Align2, s: &str, font: FontId, color: 
     r
 }
 
-fn focus_ring(ui: &Ui, r: &Response, rect: Rect, round: f32) {
+pub fn focus_ring(ui: &Ui, r: &Response, rect: Rect, round: f32) {
     if r.has_focus() {
         ui.painter()
             .rect_stroke(rect, round, Stroke::new(1.5, theme::p().focus), StrokeKind::Inside);
