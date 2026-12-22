@@ -552,9 +552,11 @@ pub struct Completion {
     pub raw: Value,
     /// The server that offered it.
     pub server: &'static str,
-    /// Characters from the snippet's first stop to the end of the text: the caret
-    /// goes back that far after it is put in ("display: $1;" leaves it before ";").
-    pub back: usize,
+    /// What is chosen after it goes in, in characters of the text: a snippet's first
+    /// stop ("display: $1;" leaves the caret before ";", "${1:name}" chooses "name").
+    pub stop: Option<std::ops::Range<usize>>,
+    /// The text came from a snippet: its tabs and new lines follow the file's indent.
+    pub snippet: bool,
 }
 
 /// The items, and whether typing on needs a new question.
@@ -587,12 +589,7 @@ pub fn completions(v: &Value) -> (Vec<Completion>, bool) {
             .map(|e| e.text.clone())
             .or_else(|| text("insertText"))
             .unwrap_or_default();
-        let back = if snippet {
-            let (t, stop) = snippet_text(&source);
-            stop.map_or(0, |s| t.chars().count() - s)
-        } else {
-            0
-        };
+        let stop = if snippet { snippet_stop(&source).1 } else { None };
         Completion {
             detail: text("detail")
                 .or_else(|| i["labelDetails"]["description"].as_str().map(str::to_string))
@@ -626,7 +623,8 @@ pub fn completions(v: &Value) -> (Vec<Completion>, bool) {
             label,
             raw: i.clone(),
             server: "",
-            back,
+            stop,
+            snippet,
         }
     };
     (list.iter().map(read).collect(), more)
@@ -640,45 +638,154 @@ pub fn strip_snippet(s: &str) -> String {
 /// The plain text of a snippet, and where its first stop is in it (in characters):
 /// stop 1 if there is one, else the lowest, with $0 last.
 pub fn snippet_text(s: &str) -> (String, Option<usize>) {
+    let (t, stop) = snippet_stop(s);
+    (t, stop.map(|r| r.start))
+}
+
+/// The plain text of a snippet and its first stop as a range of characters: the
+/// placeholder's words, which typing replaces ("${1:name}()" gives 0..4).
+pub fn snippet_stop(s: &str) -> (String, Option<std::ops::Range<usize>>) {
+    let chars: Vec<char> = s.chars().collect();
+    let mut at = 0;
     let mut out = String::new();
-    let mut n = 0;
-    let mut best: Option<(u32, usize)> = None;
-    let mut seen = |stop: u32, at: usize| {
+    let mut best = None;
+    snippet_part(&chars, &mut at, &mut out, &mut best, false);
+    (out, best.map(|b: Stop| b.1..b.1 + b.2))
+}
+
+/// A stop's rank (0 goes last), where it starts and how long its placeholder is.
+type Stop = (u32, usize, usize);
+
+/// Reads snippet text into `out` up to the `}` that ends a placeholder (when `inner`)
+/// or to the end. A `}` that closes nothing is the letter itself.
+fn snippet_part(c: &[char], at: &mut usize, out: &mut String, best: &mut Option<Stop>, inner: bool) {
+    fn seen(best: &mut Option<Stop>, stop: u32, n: usize, len: usize) {
         let rank = if stop == 0 { u32::MAX } else { stop };
         if best.is_none_or(|b| rank < b.0) {
-            best = Some((rank, at));
+            *best = Some((rank, n, len));
         }
-    };
-    let mut it = s.chars().peekable();
-    let number = |it: &mut std::iter::Peekable<std::str::Chars>| {
+    }
+    let number = |at: &mut usize| {
         let mut v = 0u32;
-        while let Some(d) = it.next_if(char::is_ascii_digit) {
-            v = v.saturating_mul(10).saturating_add(d.to_digit(10).unwrap_or(0));
+        while let Some(d) = c.get(*at).and_then(|d| d.to_digit(10)) {
+            v = v.saturating_mul(10).saturating_add(d);
+            *at += 1;
         }
         v
     };
-    while let Some(c) = it.next() {
-        match c {
-            '\\' => {
-                if let Some(x) = it.next() {
-                    out.push(x);
-                    n += 1;
+    let name = |at: &mut usize| {
+        while c.get(*at).is_some_and(|x| x.is_ascii_alphanumeric() || *x == '_') {
+            *at += 1;
+        }
+    };
+    while let Some(&x) = c.get(*at) {
+        *at += 1;
+        match x {
+            '\\' if c.get(*at).is_some() => {
+                out.push(c[*at]);
+                *at += 1;
+            }
+            '}' if inner => return,
+            '$' if c.get(*at).is_some_and(char::is_ascii_digit) => {
+                let stop = number(at);
+                seen(best, stop, out.chars().count(), 0);
+            }
+            '$' if c.get(*at).is_some_and(|x| x.is_ascii_alphabetic() || *x == '_') => name(at),
+            '$' if c.get(*at) == Some(&'{') => {
+                *at += 1;
+                let tab = c.get(*at).is_some_and(char::is_ascii_digit);
+                let stop = if tab { number(at) } else { 0 };
+                if !tab {
+                    name(at);
+                }
+                let from = out.chars().count();
+                match c.get(*at) {
+                    Some(':') => {
+                        *at += 1;
+                        // Inner stops come later than this one's own.
+                        let mut inner_best = None;
+                        snippet_part(c, at, out, &mut inner_best, true);
+                        if tab {
+                            seen(best, stop, from, out.chars().count() - from);
+                        }
+                        if let Some((r, n, l)) = inner_best {
+                            seen(best, r, n, l);
+                        }
+                    }
+                    // A choice: its first option goes in.
+                    Some('|') if tab => {
+                        *at += 1;
+                        let mut first = true;
+                        while let Some(&y) = c.get(*at) {
+                            *at += 1;
+                            match y {
+                                '\\' if c.get(*at).is_some() => {
+                                    if first {
+                                        out.push(c[*at]);
+                                    }
+                                    *at += 1;
+                                }
+                                ',' => first = false,
+                                '|' if c.get(*at) == Some(&'}') => {
+                                    *at += 1;
+                                    break;
+                                }
+                                _ if first => out.push(y),
+                                _ => {}
+                            }
+                        }
+                        seen(best, stop, from, out.chars().count() - from);
+                    }
+                    // "}" or a transform ("/a/b/"), which keeps nothing.
+                    _ => {
+                        while let Some(&y) = c.get(*at) {
+                            *at += 1;
+                            if y == '}' {
+                                break;
+                            }
+                        }
+                        if tab {
+                            seen(best, stop, from, 0);
+                        }
+                    }
                 }
             }
-            '$' if it.peek().is_some_and(char::is_ascii_digit) => seen(number(&mut it), n),
-            '$' if it.peek() == Some(&'{') => {
-                it.next();
-                seen(number(&mut it), n);
-                it.next_if(|c| *c == ':' || *c == '|');
-            }
-            '}' if s.contains("${") => {}
-            _ => {
-                out.push(c);
-                n += 1;
-            }
+            _ => out.push(x),
         }
     }
-    (out, best.map(|b| b.1))
+}
+
+/// Puts a snippet in at a line: a tab is one step of the file's indent, and each new
+/// line starts as far in as `line`'s own. Keeps `stop` (in characters) at its letter.
+pub fn indent_snippet(
+    text: &str,
+    stop: Option<std::ops::Range<usize>>,
+    step: &str,
+    line: &str,
+) -> (String, Option<std::ops::Range<usize>>) {
+    let mut out = String::new();
+    let (mut start, mut end) = (None, None);
+    let mut n = 0;
+    for (i, x) in text.chars().enumerate() {
+        if stop.as_ref().is_some_and(|r| r.start == i) {
+            start = Some(n);
+        }
+        if stop.as_ref().is_some_and(|r| r.end == i) {
+            end = Some(n);
+        }
+        let piece = match x {
+            '\t' => step.to_string(),
+            '\n' => format!("\n{line}"),
+            _ => x.to_string(),
+        };
+        n += piece.chars().count();
+        out.push_str(&piece);
+    }
+    let new_stop = stop.map(|_| {
+        let s = start.unwrap_or(n);
+        s..end.unwrap_or(n).max(s)
+    });
+    (out, new_stop)
 }
 
 /// The text of a hover or of documentation, whatever form it has.
@@ -847,12 +954,38 @@ mod tests {
     }
 
     #[test]
+    fn snippets_follow_the_indent() {
+        let (t, stop) = indent_snippet("f() {\n\t\n}", Some(7..7), "  ", "    ");
+        assert_eq!(t, "f() {\n      \n    }");
+        assert_eq!(stop, Some(12..12));
+        assert_eq!(
+            indent_snippet("ab", Some(2..2), "  ", ""),
+            ("ab".to_string(), Some(2..2))
+        );
+        let (_, stop) = indent_snippet("if [[ x ]]; then\n\tc\nfi", Some(6..7), "  ", "  ");
+        assert_eq!(stop, Some(6..7));
+    }
+
+    #[test]
     fn snippets_become_text() {
         assert_eq!(snippet_text("display: $1;"), ("display: ;".to_string(), Some(9)));
         assert_eq!(snippet_text("<div>$0</div>"), ("<div></div>".to_string(), Some(5)));
         assert_eq!(snippet_text("f(${2:b}, ${1:a})$0"), ("f(b, a)".to_string(), Some(5)));
         assert_eq!(snippet_text("plain"), ("plain".to_string(), None));
-        assert_eq!(strip_snippet("for (${1:i}) {$0}"), "for (i) {");
+        assert_eq!(strip_snippet("for (${1:i}) {$0}"), "for (i) {}");
+        assert_eq!(
+            snippet_text("${1:name}() {\n\t$0\n}"),
+            ("name() {\n\t\n}".to_string(), Some(0))
+        );
+        assert_eq!(snippet_text("${1:a ${2:b} c}d"), ("a b cd".to_string(), Some(0)));
+        assert_eq!(snippet_text("x${1|one,two|}y"), ("xoney".to_string(), Some(1)));
+        assert_eq!(snippet_text("${TM_SELECTED_TEXT}${1:v}"), ("v".to_string(), Some(0)));
+        assert_eq!(snippet_text("${NAME:dflt}!"), ("dflt!".to_string(), None));
+        assert_eq!(snippet_text("{ $1 }"), ("{  }".to_string(), Some(2)));
+        assert_eq!(snippet_stop("f(${1:name})").1, Some(2..6));
+        assert_eq!(snippet_stop("${2:b}${1:a ${3:c}}").1, Some(1..4));
+        assert_eq!(snippet_stop("x${1|one,two|}").1, Some(1..4));
+        assert_eq!(snippet_stop("<a>$0</a>").1, Some(3..3));
         assert_eq!(strip_snippet("a\\$b"), "a$b");
         assert_eq!(strip_snippet("plain}"), "plain}");
     }

@@ -840,12 +840,23 @@ pub fn accept(ide: &mut Ide, ed: &mut Editor) {
     };
     let head = ed.carets.primary().head;
     let syntaxes = ide.syntaxes.clone();
-    let (mut start, text) = match &item.edit {
+    let (mut start, mut text) = match &item.edit {
         Some(e) => (e.range.start.at(&ed.buffer), e.text.clone()),
         None => (c.start, item.insert.clone()),
     };
     if start > head || ed.buffer.line_col(start).0 != ed.buffer.line_col(head).0 {
         start = c.start;
+    }
+    let mut stop = item.stop.clone();
+    if item.snippet && text.contains(['\n', '\t']) {
+        let line = ed.buffer.line_col(head).0;
+        let from = ed.buffer.pos(line, 0);
+        let lead: String = ed
+            .buffer
+            .rope()
+            .slice(from..ops::line_indent(&ed.buffer, line).min(head))
+            .into();
+        (text, stop) = lsp::indent_snippet(&text, stop, &ed.rules.indent, &lead);
     }
     let before = head - start;
     let extra = lsp::to_edits(&ed.buffer, &item.extra);
@@ -859,7 +870,10 @@ pub fn accept(ide: &mut Ide, ed: &mut Editor) {
         *carets = Carets::many(
             places
                 .into_iter()
-                .map(|p| Caret::at(p.end.saturating_sub(item.back).max(p.start)))
+                .map(|p| match &stop {
+                    Some(s) => Caret::select((p.start + s.start).min(p.end), (p.start + s.end).min(p.end)),
+                    None => Caret::at(p.end),
+                })
                 .collect(),
         );
         // Before the caret, so its place moves along.
