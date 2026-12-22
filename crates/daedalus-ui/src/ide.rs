@@ -159,8 +159,12 @@ pub struct Ide {
     pub focus_editor: bool,
     /// Zen mode: the whole screen is the editor, nothing else is shown.
     pub zen: bool,
+    /// The tool windows that were open before Zen mode.
+    zen_windows: [&'static str; 3],
     /// Where text was last changed, for Last Edit Location.
     pub last_edit: Option<(PathBuf, usize)>,
+    /// The tab shown and its text's version, to notice any change: typed, or made by an action.
+    pub edit_seen: Option<(u64, u64)>,
     pub commit_message: String,
     /// A commit just ended, well or not.
     pub committed: bool,
@@ -247,7 +251,9 @@ impl Ide {
             forward: Vec::new(),
             focus_editor: false,
             zen: false,
+            zen_windows: ["", "", ""],
             last_edit: None,
+            edit_seen: None,
             commit_message: String::new(),
             committed: false,
             quit: false,
@@ -426,7 +432,34 @@ impl Ide {
         self.found = Found::default();
         self.seen.clear();
         self.commit_message.clear();
+        self.set_zen(false);
+        self.last_edit = None;
         true
+    }
+
+    /// Zen mode on or off. Tool windows close while it is on and come back after.
+    pub fn set_zen(&mut self, on: bool) {
+        if on == self.zen {
+            return;
+        }
+        self.zen = on;
+        let l = &mut self.layout;
+        if on {
+            self.zen_windows = [l.left, l.right, l.bottom];
+            (l.left, l.right, l.bottom) = ("", "", "");
+        } else {
+            // A window opened meanwhile stays; the others come back.
+            for (slot, was) in [&mut l.left, &mut l.right, &mut l.bottom]
+                .into_iter()
+                .zip(self.zen_windows)
+            {
+                if slot.is_empty() {
+                    *slot = was;
+                }
+            }
+        }
+        self.ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(on));
+        self.focus_editor = true;
     }
 
     pub fn trust(&mut self) {

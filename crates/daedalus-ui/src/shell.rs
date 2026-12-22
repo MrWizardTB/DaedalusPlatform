@@ -18,6 +18,11 @@ pub const HEAD: f32 = 38.0;
 
 pub fn show(ui: &mut Ui, ide: &mut Ide, windows: &mut [Box<dyn ToolWindow>], screen: Rect) {
     let p = theme::p();
+    // Opening a tool window (Terminal, Commit, Run…) ends Zen mode, so it can be seen.
+    let l = &ide.layout;
+    if ide.zen && !(l.left.is_empty() && l.right.is_empty() && l.bottom.is_empty()) {
+        ide.set_zen(false);
+    }
     if ide.zen {
         zen(ui, ide, screen);
         return;
@@ -660,11 +665,12 @@ fn editors(ui: &mut Ui, ide: &mut Ide, rect: Rect) {
     let mut content = std::mem::replace(&mut ide.tabs[at].content, Content::Away);
     widgets::area(ui, ("tab", id), body, |ui| match &mut content {
         Content::Editor(e) => {
-            let before = e.buffer.version();
             editor::show(ui, e, ide, body);
-            if e.buffer.version() != before {
+            let now = (id, e.buffer.version());
+            if ide.edit_seen.is_some_and(|(t, v)| t == id && v != now.1) {
                 ide.last_edit = Some((e.path.clone(), e.carets.primary().head));
             }
+            ide.edit_seen = Some(now);
         }
         Content::Diff(d) => diff::show(ui, d, ide, body),
         Content::Picture(p) => p.show(ui, body),

@@ -77,9 +77,12 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, ide: &mut Ide, rect: Rect) {
         body.min.y = bar.bottom();
         find_bar(ui, ed, ide, bar);
     }
-    let crumbs = Rect::from_min_max(pos2(rect.left(), rect.bottom() - CRUMBS), rect.max);
-    body.max.y = crumbs.top();
-    breadcrumbs(ui, ed, crumbs);
+    // The strip of breadcrumbs is there only when the file has code to show in it.
+    if !ed.outline.is_empty() && !ide.zen {
+        let crumbs = Rect::from_min_max(pos2(rect.left(), rect.bottom() - CRUMBS), rect.max);
+        body.max.y = crumbs.top();
+        breadcrumbs(ui, ed, crumbs);
+    }
     widgets::area(ui, "text", body, |ui| text_area(ui, ed, ide, body));
 }
 
@@ -154,16 +157,28 @@ fn text_area(ui: &mut Ui, ed: &mut Editor, ide: &mut Ide, body: Rect) {
             ed.scroll_to = None;
         }
     }
+    // The blocks the top of the screen is in; their first lines stay in sight.
+    let blocks: Vec<(usize, usize)> = ed
+        .outline
+        .iter()
+        .map(|i| (ed.buffer.line_col(i.range.start).0, ed.buffer.line_col(i.range.end).0))
+        .collect();
     if ed.reveal {
         ed.reveal = false;
         let (line, col) = ed.buffer.line_col(ed.carets.primary().head);
+        // Rows the sticky lines would cover if this line were at the top.
+        let covered = if ide.settings.sticky_lines {
+            sticky_lines(&blocks, line, 3).len() as f32
+        } else {
+            0.0
+        };
         let y = row_of(line) as f32 * m.row;
         let mut to = ed.scroll;
         let far = y < ed.scroll.y - view || y > ed.scroll.y + view * 2.0;
         if far {
             to.y = y - view * 0.4;
-        } else if y < to.y + m.row {
-            to.y = y - m.row;
+        } else if y < to.y + m.row * (covered + 1.0) {
+            to.y = y - m.row * (covered + 1.0);
         } else if y + m.row * 2.5 > to.y + view {
             to.y = y + m.row * 2.5 - view;
         }
@@ -183,20 +198,12 @@ fn text_area(ui: &mut Ui, ed: &mut Editor, ide: &mut Ide, body: Rect) {
     let (from, to) = (lines.first().copied().unwrap_or(0), lines.last().copied().unwrap_or(0));
     ed.visible = from..to + 1;
 
-    // The blocks the top of the screen is in; their first lines stay in sight.
-    let blocks: Vec<(usize, usize)> = ed
-        .outline
-        .iter()
-        .map(|i| (ed.buffer.line_col(i.range.start).0, ed.buffer.line_col(i.range.end).0))
-        .collect();
     let sticky = if ide.settings.sticky_lines {
         sticky_lines(&blocks, from, 3)
     } else {
         Vec::new()
     };
-    // Colour them too, unless they are too far up to read cheaply.
-    let near = sticky.first().copied().filter(|s| from - s <= 400).unwrap_or(from);
-    color_tokens(ed, near, to);
+    color_tokens(ed, from, to);
     let rows: Vec<(usize, Line)> = lines
         .iter()
         .enumerate()
@@ -354,7 +361,9 @@ fn text_area(ui: &mut Ui, ed: &mut Editor, ide: &mut Ide, body: Rect) {
     // ---- gutter ------------------------------------------------------------
     gutter_marks(ui, ed, ide, &rows, &m, body, caret_line);
     if !sticky.is_empty() {
-        draw_sticky(ui, ed, &sticky, &m, body, left, id);
+        draw_sticky(ui, ed, &sticky, &m, body, left, id, ide.settings.line_numbers);
+        // The sticky lines were coloured one by one; the screen's colours come back.
+        color_tokens(ed, from, to);
     }
 
     // ---- mouse -------------------------------------------------------------
@@ -415,7 +424,8 @@ pub fn sticky_lines(blocks: &[(usize, usize)], top: usize, most: usize) -> Vec<u
 }
 
 /// The sticky lines, over the top of the text. Clicking one goes there.
-fn draw_sticky(ui: &Ui, ed: &mut Editor, sticky: &[usize], m: &Metrics, body: Rect, left: f32, id: Id) {
+#[allow(clippy::too_many_arguments)]
+fn draw_sticky(ui: &Ui, ed: &mut Editor, sticky: &[usize], m: &Metrics, body: Rect, left: f32, id: Id, numbers: bool) {
     let p = theme::p();
     let top = body.top();
     let band = Rect::from_min_size(
@@ -424,6 +434,9 @@ fn draw_sticky(ui: &Ui, ed: &mut Editor, sticky: &[usize], m: &Metrics, body: Re
     );
     ui.painter().rect_filled(band, 0.0, p.editor);
     let painter = ui.painter().with_clip_rect(band.intersect(ui.clip_rect()));
+    // The code is cut where the gutter begins, as below the band.
+    let text_clip = Rect::from_min_max(pos2(m.text.left() - 2.0, band.top()), band.max);
+    let code = ui.painter().with_clip_rect(text_clip.intersect(ui.clip_rect()));
     let mut go = None;
     for (i, &l) in sticky.iter().enumerate() {
         let y = m.text.top() + i as f32 * m.row;
@@ -433,19 +446,23 @@ fn draw_sticky(ui: &Ui, ed: &mut Editor, sticky: &[usize], m: &Metrics, body: Re
             painter.rect_filled(row, 0.0, p.hover);
             ui.set_cursor_icon(CursorIcon::PointingHand);
         }
+        // Each line is coloured on its own, however far up its block began.
+        color_tokens(ed, l, l);
         let shown = line(ui, ed, l, y, m);
-        painter.galley(
+        code.galley(
             pos2(left, y + (m.row - shown.galley.size().y) / 2.0),
             shown.galley.clone(),
             p.text,
         );
-        painter.text(
-            pos2(body.left() + m.gutter - 28.0, y + m.row / 2.0),
-            Align2::RIGHT_CENTER,
-            (l + 1).to_string(),
-            theme::mono(m.size),
-            p.line_number,
-        );
+        if numbers {
+            painter.text(
+                pos2(body.left() + m.gutter - 28.0, y + m.row / 2.0),
+                Align2::RIGHT_CENTER,
+                (l + 1).to_string(),
+                theme::mono(m.size),
+                p.line_number,
+            );
+        }
         if r.clicked() {
             go = Some(l);
         }

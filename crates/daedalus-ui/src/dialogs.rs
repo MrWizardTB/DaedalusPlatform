@@ -1463,7 +1463,19 @@ const THEMES: [(ThemeChoice, &str); 3] = [
 
 fn slider(ui: &mut Ui, label: &str, v: &mut f32, range: std::ops::RangeInclusive<f32>, step: f64) {
     ui.horizontal(|ui| {
-        ui.add_sized(vec2(150.0, 24.0), egui::Label::new(label).halign(egui::Align::Min));
+        // The name on the left, like every other setting.
+        ui.allocate_ui_with_layout(vec2(150.0, 24.0), Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.set_min_width(150.0);
+            ui.label(label);
+        });
+        // A rail that shows, filled in the product's colour up to a round handle.
+        let p = theme::p();
+        let v_ = ui.visuals_mut();
+        v_.widgets.inactive.bg_fill = p.selected_idle;
+        v_.widgets.inactive.corner_radius = egui::CornerRadius::same(3);
+        v_.selection.bg_fill = p.accent;
+        v_.slider_trailing_fill = true;
+        v_.handle_shape = egui::style::HandleShape::Circle;
         ui.add(
             Slider::new(v, range)
                 .step_by(step)

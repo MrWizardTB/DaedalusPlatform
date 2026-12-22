@@ -1,7 +1,8 @@
 #!/bin/bash
 # Starts a product on a hidden display, with settings of its own, and takes
 # pictures: scripts/look PROGRAM OUT FOLDER|- ACTION…   (actions: look.d/act.py)
-# SIZE=1440x900, SETTINGS='theme = "light"', FRESH=1 for the very first start.
+# SIZE=1440x900, SETTINGS='theme = "light"', FRESH=1 for the very first start,
+# MEMORY='open = [...]' for more of what the project remembers (open files, pinned tabs).
 set -u
 prog=$1 out=$2 open=$3; shift 3
 here=$(cd "$(dirname "$0")" && pwd)
@@ -12,7 +13,7 @@ real=$HOME PATH_ALL=${PATH_ALL:-$PATH}
 c=$home/.config/Daedalus/${PRODUCT:-Web1.0}; mkdir -p "$c"
 if [ -z "${FRESH:-}" ]; then
   printf 'started = true\n%s\n' "${SETTINGS:-}" >"$c/settings.toml"
-  [ "$open" = - ] || printf '[projects."%s"]\ntrusted = true\n' "$(realpath "$open")" >"$c/memory.toml"
+  [ "$open" = - ] || printf '[projects."%s"]\ntrusted = true\n%s\n' "$(realpath "$open")" "${MEMORY:-}" >"$c/memory.toml"
 fi
 n=$((90 + $$ % 400)); export DISPLAY=:$n
 export HOME=$home XDG_CONFIG_HOME=$home/.config XDG_DATA_HOME=$home/.data XDG_CACHE_HOME=$home/.cache
