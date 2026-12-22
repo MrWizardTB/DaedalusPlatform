@@ -4,6 +4,7 @@
 # SIZE=1440x900, SETTINGS='theme = "light"', FRESH=1 for the very first start,
 # MEMORY='open = [...]' for more of what the project remembers (open files, pinned tabs).
 # CONFIG=folder copies its files into the IDE's settings folder (saved connections and such).
+# NOCURSOR=1 leaves the mouse pointer out of the pictures (for the product's pictures).
 # WM=xfwm4 (or metacity) runs a window manager, to try moving, resizing and maximizing.
 # SAVED=folder gets the IDE's settings folder when it ends: CONFIG=folder starts the next
 # run from it, to see what a start leaves for the next one.

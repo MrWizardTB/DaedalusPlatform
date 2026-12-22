@@ -91,8 +91,11 @@ def focus():
 
 
 def shot(name):
-    subprocess.run([os.environ.get("FFMPEG") or "ffmpeg", "-loglevel", "error", "-y", "-f", "x11grab", "-video_size",
-                    os.environ.get("SIZE", "1440x900"), "-i", os.environ["DISPLAY"], "-frames:v", "1", name])
+    # NOCURSOR=1: ffmpeg draws the pointer into the picture unless told not to.
+    mouse = ["-draw_mouse", "0"] if os.environ.get("NOCURSOR") else []
+    subprocess.run([os.environ.get("FFMPEG") or "ffmpeg", "-loglevel", "error", "-y", "-f", "x11grab", *mouse,
+                    "-video_size", os.environ.get("SIZE", "1440x900"), "-i", os.environ["DISPLAY"], "-frames:v", "1",
+                    name])
 
 
 out = sys.argv[1]
