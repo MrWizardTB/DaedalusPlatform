@@ -573,6 +573,10 @@ pub fn all() -> Vec<Action> {
             i.dialogs.push(Box::new(dialogs::Settings::page("Keymap")))
         })
         .icon("keyboard"),
+        a("setup", "Run Setup Again…", "Help", "", |i| {
+            let setup = crate::setup::Setup::new(i);
+            i.dialogs.push(Box::new(setup));
+        }),
         a("about", "About", "Help", "", |i| {
             i.dialogs.push(Box::new(dialogs::About))
         }),

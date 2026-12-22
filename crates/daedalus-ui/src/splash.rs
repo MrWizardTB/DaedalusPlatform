@@ -11,10 +11,10 @@ use crate::{icons, theme};
 pub const SIZE: [f32; 2] = [640.0, 400.0];
 
 // The grounds and lines of the brand site.
-const GROUND: Color32 = Color32::from_rgb(0x15, 0x16, 0x18);
-const RAISED: Color32 = Color32::from_rgb(0x2c, 0x2d, 0x31);
-const LINE: Color32 = Color32::from_rgb(0x3b, 0x3d, 0x43);
-const SOFT: Color32 = Color32::from_rgb(0xc3, 0xc5, 0xca);
+pub(crate) const GROUND: Color32 = Color32::from_rgb(0x15, 0x16, 0x18);
+pub(crate) const RAISED: Color32 = Color32::from_rgb(0x2c, 0x2d, 0x31);
+pub(crate) const LINE: Color32 = Color32::from_rgb(0x3b, 0x3d, 0x43);
+pub(crate) const SOFT: Color32 = Color32::from_rgb(0xc3, 0xc5, 0xca);
 
 pub struct Words<'a> {
     pub name: &'a str,

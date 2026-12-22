@@ -23,6 +23,7 @@ pub mod markdown;
 mod picture;
 pub mod plugins;
 pub mod run;
+mod setup;
 mod shell;
 mod splash;
 pub mod theme;

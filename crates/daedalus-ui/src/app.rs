@@ -10,7 +10,7 @@ use egui::{Event, IconData, Key, Ui, ViewportCommand, vec2};
 use crate::ext::{Extensions, Product, ToolWindow};
 use crate::ide::{Ide, Setup, WindowInfo};
 use crate::keys::{DoubleShift, Shortcut, after_typing};
-use crate::{actions, chrome, dialogs, icons, shell, splash, theme, welcome, windows};
+use crate::{actions, chrome, icons, shell, splash, theme, welcome, windows};
 
 pub struct App {
     /// While it starts, under the splash.
@@ -28,6 +28,8 @@ struct Running {
     was_focused: bool,
     /// Whether the window manager draws the title bar now.
     decorated: bool,
+    /// The window was made to fit the screen it is on.
+    fitted: bool,
 }
 
 /// The start, one step a frame, so the splash can show how far it has come.
@@ -112,6 +114,29 @@ pub fn launch(product: Product) -> Result<(), String> {
 /// The window's first size, and the smallest it can be.
 const WINDOW: [f32; 2] = [1440.0, 900.0];
 const SMALLEST: [f32; 2] = [760.0, 480.0];
+/// How much of the screen a window may take that is larger than it.
+const FIT: f32 = 0.94;
+
+/// A window larger than its screen (the default size, or one remembered from a larger
+/// screen) is made to fit, in the middle. `true` once it was looked at.
+fn fit(ui: &Ui) -> bool {
+    let (monitor, inner, maximized) = ui.input(|i| {
+        (
+            i.viewport().monitor_size,
+            i.viewport().inner_rect,
+            i.viewport().maximized,
+        )
+    });
+    let (Some(m), Some(inner)) = (monitor, inner) else {
+        return false;
+    };
+    if maximized != Some(true) && (inner.width() > m.x || inner.height() > m.y) {
+        let size = inner.size().min(m * FIT);
+        ui.send_viewport_cmd(ViewportCommand::InnerSize(size));
+        ui.send_viewport_cmd(ViewportCommand::OuterPosition(((m - size) / 2.0).to_pos2()));
+    }
+    true
+}
 
 fn args_name() -> String {
     let exe = std::env::current_exe().unwrap_or_default();
@@ -175,6 +200,7 @@ impl Boot {
                     title: String::new(),
                     was_focused: true,
                     decorated,
+                    fitted: false,
                 });
             }
         }
@@ -253,7 +279,8 @@ impl Boot {
     fn open_project(&mut self) {
         let Some(ide) = self.ide.as_mut() else { return };
         if !ide.settings.started {
-            ide.dialogs.push(Box::new(dialogs::FirstStart::default()));
+            let setup = crate::setup::Setup::new(ide);
+            ide.dialogs.push(Box::new(setup));
         }
         match self.open.take() {
             Some(p) if p.is_dir() => ide.open_project(&p),
@@ -305,7 +332,11 @@ impl Boot {
 fn grow(ui: &Ui, ide: &Ide) {
     // Sizes are kept in pixels of the screen; commands are in points of now.
     let zoom = ui.ctx().zoom_factor();
-    let size = egui::Vec2::from(ide.memory.window.unwrap_or(WINDOW)) / zoom;
+    let mut size = egui::Vec2::from(ide.memory.window.unwrap_or(WINDOW)) / zoom;
+    // Never larger than the screen: a small laptop gets the IDE whole.
+    if let Some(m) = ui.input(|i| i.viewport().monitor_size) {
+        size = size.min(m * FIT);
+    }
     ui.send_viewport_cmd(ViewportCommand::MinInnerSize(egui::Vec2::from(SMALLEST) / zoom));
     ui.send_viewport_cmd(ViewportCommand::InnerSize(size));
     if let Some(m) = ui.input(|i| i.viewport().monitor_size) {
@@ -375,6 +406,9 @@ impl Running {
     }
 
     fn ui(&mut self, ui: &mut Ui) {
+        if !self.fitted {
+            self.fitted = fit(ui);
+        }
         // "Use the system title bar", when it was changed, or as the splash grows.
         if self.decorated != self.ide.settings.system_title_bar {
             self.decorated = self.ide.settings.system_title_bar;

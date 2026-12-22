@@ -2516,83 +2516,10 @@ impl Settings {
     }
 }
 
-// ---- the first start --------------------------------------------------------
-
-/// One page: how it should look. Everything else has a good default.
-#[derive(Default)]
-pub struct FirstStart {
-    shown: bool,
-}
-
-impl Dialog for FirstStart {
-    fn show(&mut self, ui: &mut Ui, ide: &mut Ide) -> bool {
-        self.shown = true;
-        let mut done = false;
-        let before = ide.settings.clone();
-        let keep = modal(ui, "first start", 520.0, &format!("Welcome to {}", ide.name), |ui| {
-            let p = theme::p();
-            name_label(ui, "Choose how it looks. You can change it later in Settings.");
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 14.0;
-                for (dark, choice, name) in [(true, ThemeChoice::Dark, "Dark"), (false, ThemeChoice::Light, "Light")] {
-                    let (r, resp) = ui.allocate_exact_size(vec2(233.0, 150.0), Sense::click());
-                    let on =
-                        ide.settings.theme == choice || (ide.settings.theme == ThemeChoice::System && p.dark == dark);
-                    preview(ui, r, dark);
-                    let edge = if on {
-                        Stroke::new(2.0, p.accent)
-                    } else {
-                        Stroke::new(1.0, p.field_edge)
-                    };
-                    ui.painter().rect_stroke(r, 8.0, edge, egui::StrokeKind::Inside);
-                    if resp.has_focus() {
-                        ui.painter().rect_stroke(
-                            r.expand(3.0),
-                            11.0,
-                            Stroke::new(1.5, p.focus),
-                            egui::StrokeKind::Inside,
-                        );
-                    }
-                    ui.painter().text(
-                        pos2(r.left() + 12.0, r.bottom() - 13.0),
-                        Align2::LEFT_CENTER,
-                        name,
-                        theme::medium(13.0),
-                        if dark {
-                            Color32::from_rgb(0xdf, 0xe1, 0xe5)
-                        } else {
-                            theme::INK
-                        },
-                    );
-                    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, name));
-                    if resp.clicked() {
-                        ide.settings.theme = choice;
-                    }
-                }
-            });
-            ui.add_space(4.0);
-            name_label(ui, "Size");
-            choice(
-                ui,
-                &mut ide.settings.zoom,
-                &[(1.0, "100 %"), (1.1, "110 %"), (1.25, "125 %"), (1.5, "150 %")],
-            );
-            buttons(ui, |ui| done = button(ui, "Start", Look::Main).clicked() || entered(ui));
-        });
-        if ide.settings != before {
-            ide.apply_look();
-        }
-        if done || !keep {
-            ide.settings.started = true;
-            ide.save_settings();
-            return false;
-        }
-        true
-    }
-}
+// ---- the first start: crate::setup --------------------------------------------
 
 /// A small drawing of the window in the other colours.
-fn preview(ui: &Ui, r: Rect, dark: bool) {
+pub(crate) fn preview(ui: &Ui, r: Rect, dark: bool) {
     let c = |d: u32, l: u32| {
         let [_, r, g, b] = if dark { d } else { l }.to_be_bytes();
         Color32::from_rgb(r, g, b)
