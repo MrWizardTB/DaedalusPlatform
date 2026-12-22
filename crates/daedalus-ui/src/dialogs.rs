@@ -901,6 +901,9 @@ enum Found {
 }
 
 type Hits = Arc<Mutex<Option<(String, Vec<Hit>)>>>;
+/// What the list was made from: tab, words, options, number of files, and the
+/// servers' answers with the number of servers that were ready.
+type Made = (Tab, String, Options, usize, (u64, usize));
 
 pub struct Search {
     tab: Tab,
@@ -910,7 +913,7 @@ pub struct Search {
     first: bool,
     /// For which tab, text and options the list was made, and how many files and
     /// answers of the servers there were.
-    made: Option<(Tab, String, Options, usize, u64)>,
+    made: Option<Made>,
     list: Vec<Found>,
     hits: Hits,
     stop: Arc<AtomicBool>,
@@ -1020,10 +1023,11 @@ impl Search {
     }
 
     fn make(&mut self, ide: &mut Ide) {
+        // New answers, or a server that has just become ready, make the list again.
         let answers = if matches!(self.tab, Tab::Project | Tab::All) {
-            ide.live_symbols.2
+            (ide.live_symbols.2, crate::code::symbol_servers(ide).len())
         } else {
-            0
+            (0, 0)
         };
         let key = (self.tab, self.what.clone(), self.options, ide.files.len(), answers);
         if self.made.as_ref() == Some(&key) {
@@ -1234,28 +1238,37 @@ impl Dialog for Search {
                 _ => "Type to search",
             };
             ui.add_space(-6.0);
-            let top = ui.min_rect().left() - 20.0;
-            let edge = |ui: &mut Ui| {
-                let y = ui.cursor().top();
-                ui.painter().hline(
-                    top..=top + width,
-                    y,
-                    Stroke::new(1.0, if p.dark { p.editor } else { p.line }),
-                );
-            };
-            edge(ui);
-            ui.horizontal(|ui| {
-                let (q, _) = ui.allocate_exact_size(vec2(18.0, 34.0), Sense::hover());
-                icons::mono(ui.painter(), "search", q.center(), 16.0, p.dim);
+            // The magnifier and the words on the middle line of a band of their own,
+            // between two lines from edge to edge of the popup.
+            let (band, _) = ui.allocate_exact_size(vec2(width - 40.0, 36.0), Sense::hover());
+            let edge = Stroke::new(1.0, if p.dark { p.editor } else { p.line });
+            let across = band.left() - 20.0..=band.left() - 20.0 + width;
+            ui.painter().hline(across.clone(), band.top(), edge);
+            ui.painter().hline(across, band.bottom(), edge);
+            icons::mono(
+                ui.painter(),
+                "search",
+                pos2(band.left() + 9.0, band.center().y),
+                16.0,
+                p.dim,
+            );
+            let font = theme::ui(14.0);
+            let h = ui.fonts_mut(|f| f.row_height(&font));
+            let words = Rect::from_min_size(
+                pos2(band.left() + 26.0, band.center().y - h / 2.0),
+                vec2(band.width() - 30.0, h),
+            );
+            ui.put(
+                words,
                 egui::TextEdit::singleline(&mut self.what)
                     .id(id)
-                    .font(theme::ui(14.0))
+                    .font(font)
                     .hint_text(RichText::new(hint).color(p.faint))
-                    .desired_width(width - 80.0)
-                    .frame(egui::Frame::NONE)
-                    .show(ui);
-            });
-            edge(ui);
+                    .desired_width(words.width())
+                    .margin(egui::Margin::ZERO)
+                    .frame(egui::Frame::NONE),
+            );
+            ui.advance_cursor_after_rect(band);
             ui.add_space(2.0);
             if !ui.memory(|m| m.has_focus(id)) {
                 ui.memory_mut(|m| m.request_focus(id));
@@ -1273,6 +1286,10 @@ impl Dialog for Search {
                         let (t, h) = match self.tab {
                             _ if self.busy => ("Searching…", ""),
                             Tab::Text if self.what.chars().count() < 2 => ("Type at least two letters", ""),
+                            Tab::Project if crate::code::symbol_servers(ide).is_empty() => (
+                                "Open a code file to search its project's symbols",
+                                "The language server starts with it",
+                            ),
                             Tab::Locations if self.what.is_empty() => (
                                 "Places you jump from will be listed here",
                                 "Go to a definition, a usage or a line first",
@@ -1410,9 +1427,16 @@ impl Dialog for Search {
                 Some(Found::Place(_, l, ..)) => Some(l.path.clone()),
                 _ => None,
             };
-            if let Some(f) = chosen.filter(|_| self.tab != Tab::Text) {
-                ui.label(RichText::new(ide.env.short(&f)).color(p.faint).size(12.0));
-            }
+            // The line is always there, so the popup keeps its size as the choice moves.
+            let under = chosen
+                .filter(|_| self.tab != Tab::Text)
+                .map(|f| ide.env.short(&f))
+                .unwrap_or_default();
+            ui.label(
+                RichText::new(if under.is_empty() { " ".into() } else { under })
+                    .color(p.faint)
+                    .size(12.0),
+            );
             if self.tab == Tab::Text && !self.list.is_empty() {
                 ui.horizontal(|ui| {
                     let n = self.list.len();

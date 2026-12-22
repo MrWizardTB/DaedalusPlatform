@@ -53,7 +53,7 @@ pub fn all() -> Vec<Action> {
     let search = |tab: Tab| {
         move |i: &mut Ide| {
             // Symbols are asked anew each time: the code may have changed since.
-            i.live_symbols.0.clear();
+            crate::code::forget_symbols(i);
             i.dialogs.push(Box::new(Search::new(tab, i)));
         }
     };

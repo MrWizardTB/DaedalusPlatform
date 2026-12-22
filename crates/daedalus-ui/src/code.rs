@@ -855,7 +855,13 @@ pub fn accept(ide: &mut Ide, ed: &mut Editor) {
             .map(|c| Edit::new(c.head.saturating_sub(before)..c.head, text.clone()))
             .collect();
         let places = b.apply(edits, carets, EditKind::Other);
-        *carets = Carets::many(places.into_iter().map(|p| Caret::at(p.end)).collect());
+        // A snippet's caret goes to its first stop.
+        *carets = Carets::many(
+            places
+                .into_iter()
+                .map(|p| Caret::at(p.end.saturating_sub(item.back).max(p.start)))
+                .collect(),
+        );
         // Before the caret, so its place moves along.
         if extra.iter().all(|e| e.range.end <= start) {
             b.apply(extra, carets, EditKind::Other);
@@ -1110,30 +1116,43 @@ pub fn imports(ide: &mut Ide) {
 
 /// For the Symbols tab of Search Everywhere: every ready server is asked, and
 /// the answers gather in `ide.live_symbols`. False when no server can answer.
-pub fn live_symbols(ide: &mut Ide, query: &str) -> bool {
-    let ready: Vec<usize> = (0..ide.code.servers.len())
+/// The servers that are ready to find symbols in the whole project.
+pub fn symbol_servers(ide: &Ide) -> Vec<usize> {
+    (0..ide.code.servers.len())
         .filter(|i| {
             let s = &ide.code.servers[*i];
             s.state == ServerState::Ready
                 && s.can["workspaceSymbolProvider"] != Value::Null
                 && s.can["workspaceSymbolProvider"] != false
         })
-        .collect();
+        .collect()
+}
+
+pub fn live_symbols(ide: &mut Ide, query: &str) -> bool {
+    let ready = symbol_servers(ide);
     if ready.is_empty() {
         // Nothing is kept, so the same words are asked again once a server is ready.
-        ide.live_symbols.0.clear();
+        forget_symbols(ide);
         return false;
     }
-    if ide.live_symbols.0 == query {
+    if ide.live_symbols.0 == query && ide.live_symbols_asked == ready.len() {
         return true;
     }
     ide.live_symbols = (query.to_string(), Vec::new(), ide.live_symbols.2 + 1);
+    ide.live_symbols_asked = ready.len();
     for i in &ready {
         let why = Ask::LiveSymbols { query: query.into() };
         ide.code
             .ask_server(*i, "workspace/symbol", json!({"query": query}), why);
     }
     true
+}
+
+/// Symbols are asked anew: the code may have changed, or a server become ready.
+pub fn forget_symbols(ide: &mut Ide) {
+    ide.live_symbols.0.clear();
+    ide.live_symbols.1.clear();
+    ide.live_symbols_asked = 0;
 }
 
 /// The icon for an LSP symbol kind.

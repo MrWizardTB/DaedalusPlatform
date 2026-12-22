@@ -303,7 +303,9 @@ fn capabilities() -> Value {
             "completion": {
                 "contextSupport": true,
                 "completionItem": {
-                    "snippetSupport": false, "documentationFormat": ["plaintext", "markdown"],
+                    // Snippets are put in as plain text with the caret at their first stop;
+                    // the CSS, HTML and JSON servers offer completion only to editors that take them.
+                    "snippetSupport": true, "documentationFormat": ["plaintext", "markdown"],
                     "insertReplaceSupport": false,
                     "resolveSupport": {"properties": ["documentation", "detail", "additionalTextEdits"]},
                 },
@@ -550,6 +552,9 @@ pub struct Completion {
     pub raw: Value,
     /// The server that offered it.
     pub server: &'static str,
+    /// Characters from the snippet's first stop to the end of the text: the caret
+    /// goes back that far after it is put in ("display: $1;" leaves it before ";").
+    pub back: usize,
 }
 
 /// The items, and whether typing on needs a new question.
@@ -577,6 +582,17 @@ pub fn completions(v: &Value) -> (Vec<Completion>, bool) {
         });
         let snippet = i["insertTextFormat"].as_u64() == Some(2);
         let plain = |t: String| if snippet { strip_snippet(&t) } else { t };
+        let source = edit
+            .as_ref()
+            .map(|e| e.text.clone())
+            .or_else(|| text("insertText"))
+            .unwrap_or_default();
+        let back = if snippet {
+            let (t, stop) = snippet_text(&source);
+            stop.map_or(0, |s| t.chars().count() - s)
+        } else {
+            0
+        };
         Completion {
             detail: text("detail")
                 .or_else(|| i["labelDetails"]["description"].as_str().map(str::to_string))
@@ -610,6 +626,7 @@ pub fn completions(v: &Value) -> (Vec<Completion>, bool) {
             label,
             raw: i.clone(),
             server: "",
+            back,
         }
     };
     (list.iter().map(read).collect(), more)
@@ -617,22 +634,51 @@ pub fn completions(v: &Value) -> (Vec<Completion>, bool) {
 
 /// "${1:name}" becomes "name" and "$0" goes away.
 pub fn strip_snippet(s: &str) -> String {
+    snippet_text(s).0
+}
+
+/// The plain text of a snippet, and where its first stop is in it (in characters):
+/// stop 1 if there is one, else the lowest, with $0 last.
+pub fn snippet_text(s: &str) -> (String, Option<usize>) {
     let mut out = String::new();
+    let mut n = 0;
+    let mut best: Option<(u32, usize)> = None;
+    let mut seen = |stop: u32, at: usize| {
+        let rank = if stop == 0 { u32::MAX } else { stop };
+        if best.is_none_or(|b| rank < b.0) {
+            best = Some((rank, at));
+        }
+    };
     let mut it = s.chars().peekable();
+    let number = |it: &mut std::iter::Peekable<std::str::Chars>| {
+        let mut v = 0u32;
+        while let Some(d) = it.next_if(char::is_ascii_digit) {
+            v = v.saturating_mul(10).saturating_add(d.to_digit(10).unwrap_or(0));
+        }
+        v
+    };
     while let Some(c) = it.next() {
         match c {
-            '\\' => out.extend(it.next()),
-            '$' if it.peek().is_some_and(char::is_ascii_digit) => while it.next_if(char::is_ascii_digit).is_some() {},
+            '\\' => {
+                if let Some(x) = it.next() {
+                    out.push(x);
+                    n += 1;
+                }
+            }
+            '$' if it.peek().is_some_and(char::is_ascii_digit) => seen(number(&mut it), n),
             '$' if it.peek() == Some(&'{') => {
                 it.next();
-                while it.next_if(char::is_ascii_digit).is_some() {}
+                seen(number(&mut it), n);
                 it.next_if(|c| *c == ':' || *c == '|');
             }
             '}' if s.contains("${") => {}
-            _ => out.push(c),
+            _ => {
+                out.push(c);
+                n += 1;
+            }
         }
     }
-    out
+    (out, best.map(|b| b.1))
 }
 
 /// The text of a hover or of documentation, whatever form it has.
@@ -802,6 +848,10 @@ mod tests {
 
     #[test]
     fn snippets_become_text() {
+        assert_eq!(snippet_text("display: $1;"), ("display: ;".to_string(), Some(9)));
+        assert_eq!(snippet_text("<div>$0</div>"), ("<div></div>".to_string(), Some(5)));
+        assert_eq!(snippet_text("f(${2:b}, ${1:a})$0"), ("f(b, a)".to_string(), Some(5)));
+        assert_eq!(snippet_text("plain"), ("plain".to_string(), None));
         assert_eq!(strip_snippet("for (${1:i}) {$0}"), "for (i) {");
         assert_eq!(strip_snippet("a\\$b"), "a$b");
         assert_eq!(strip_snippet("plain}"), "plain}");

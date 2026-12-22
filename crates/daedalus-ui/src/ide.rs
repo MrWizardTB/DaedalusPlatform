@@ -168,6 +168,8 @@ pub struct Ide {
     /// Symbols of the whole project for Search Everywhere: the query, what the
     /// servers answered so far, and a count that grows with each answer.
     pub live_symbols: (String, Vec<(String, lsp::Location, u64)>, u64),
+    /// How many servers were asked for `live_symbols`: one more that is ready asks again.
+    pub live_symbols_asked: usize,
     pub commit_message: String,
     /// A commit just ended, well or not.
     pub committed: bool,
@@ -260,6 +262,7 @@ impl Ide {
             last_edit: None,
             edit_seen: None,
             live_symbols: (String::new(), Vec::new(), 0),
+            live_symbols_asked: 0,
             commit_message: String::new(),
             committed: false,
             quit: false,

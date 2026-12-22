@@ -98,6 +98,19 @@ fn flush(ui: &mut Ui, para: &mut String) {
 }
 
 /// `code`, **strong** and links become what they mean.
+/// The few HTML entities servers put in their documentation ("&lt;display&gt;").
+fn entities(s: &str) -> String {
+    if !s.contains('&') {
+        return s.to_string();
+    }
+    s.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&nbsp;", "\u{a0}")
+        .replace("&amp;", "&")
+}
+
 fn inline(text: &str, width: f32) -> LayoutJob {
     let p = theme::p();
     let mut job = LayoutJob::default();
@@ -107,12 +120,24 @@ fn inline(text: &str, width: f32) -> LayoutJob {
     let mut code = TextFormat::simple(theme::mono(12.5), p.text);
     code.background = p.hover;
     let link = TextFormat::simple(theme::ui(13.0), p.link);
+    let mut slanted = plain.clone();
+    slanted.italics = true;
     let mut rest = text;
     while !rest.is_empty() {
-        let next = rest.find(['`', '*', '[', '!', '\\']).unwrap_or(rest.len());
+        let next = rest.find(['`', '*', '_', '[', '!', '\\']).unwrap_or(rest.len());
         if next > 0 {
-            job.append(&rest[..next], 0.0, plain.clone());
+            job.append(&entities(&rest[..next]), 0.0, plain.clone());
             rest = &rest[next..];
+            continue;
+        }
+        // "_word_" leans only at the edges of words: snake_case stays as it is.
+        if let Some(r) = rest.strip_prefix('_')
+            && !job.text.chars().last().is_some_and(char::is_alphanumeric)
+            && let Some(end) = r.find('_').filter(|e| *e > 0)
+            && !r[end + 1..].chars().next().is_some_and(char::is_alphanumeric)
+        {
+            job.append(&entities(&r[..end]), 0.0, slanted.clone());
+            rest = &r[end + 1..];
             continue;
         }
         // A backslash keeps the next sign as it is: `\(` is `(`.
@@ -132,11 +157,16 @@ fn inline(text: &str, width: f32) -> LayoutJob {
             continue;
         }
         let mut took = false;
-        for (mark, f) in [("`", &code), ("**", &strong), ("*", &plain)] {
+        for (mark, f) in [("`", &code), ("**", &strong), ("*", &slanted)] {
             if let Some(r) = rest.strip_prefix(mark)
                 && let Some(end) = r.find(mark).filter(|e| *e > 0)
             {
-                job.append(&r[..end], 0.0, f.clone());
+                let words = if mark == "`" {
+                    r[..end].to_string()
+                } else {
+                    entities(&r[..end])
+                };
+                job.append(&words, 0.0, f.clone());
                 rest = &r[end + mark.len()..];
                 took = true;
                 break;
@@ -147,7 +177,7 @@ fn inline(text: &str, width: f32) -> LayoutJob {
             && let Some((name, more)) = r.split_once("](")
             && let Some((_, after)) = more.split_once(')')
         {
-            job.append(name, 0.0, link.clone());
+            job.append(&entities(name), 0.0, link.clone());
             rest = after;
             took = true;
         }
@@ -168,6 +198,11 @@ mod tests {
     fn marks_are_not_shown() {
         assert_eq!(inline("a `b*c` **d** [e](http://f) * g", 100.0).text, "a b*c d e * g");
         assert_eq!(inline("[open `x", 100.0).text, "[open `x");
+        assert_eq!(
+            inline("_Widely used_ and snake_case_name", 100.0).text,
+            "Widely used and snake_case_name"
+        );
+        assert_eq!(inline("[ &lt;a&gt; ] &amp; `&lt;`", 100.0).text, "[ <a> ] & &lt;");
         assert_eq!(inline("a \\(b\\) ![icon](x.svg) c! d\\", 100.0).text, "a (b) c! d\\");
     }
 }
