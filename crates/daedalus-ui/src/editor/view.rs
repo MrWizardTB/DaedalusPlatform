@@ -450,8 +450,17 @@ fn draw_sticky(ui: &Ui, ed: &mut Editor, sticky: &[usize], m: &Metrics, body: Re
             go = Some(l);
         }
     }
+    // An edge and a short shade, so the band reads as lying over the code.
     ui.painter()
-        .hline(band.x_range(), band.bottom() - 0.5, Stroke::new(1.0, p.line));
+        .hline(band.x_range(), band.bottom() - 0.5, Stroke::new(1.0, p.edge));
+    for i in 0..4u8 {
+        let shade = egui::Color32::from_black_alpha((if p.dark { 60 } else { 18 }) / (i + 1));
+        ui.painter().hline(
+            band.x_range(),
+            band.bottom() + 0.5 + f32::from(i),
+            Stroke::new(1.0, shade),
+        );
+    }
     if let Some(l) = go {
         let at = ed.buffer.pos(l, 0);
         ed.go_to(at);
