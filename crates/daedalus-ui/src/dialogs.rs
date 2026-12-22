@@ -31,6 +31,8 @@ pub fn modal(ui: &Ui, id: &str, width: f32, title: &str, add: impl FnOnce(&mut U
         .frame(frame)
         .backdrop_color(Color32::from_black_alpha(90))
         .show(ui.ctx(), |ui| {
+            let screen = ui.ctx().content_rect();
+            let width = width.min(screen.width() - 32.0);
             ui.set_width(width);
             ui.spacing_mut().item_spacing.y = 8.0;
             let mut keep = true;
@@ -61,6 +63,8 @@ pub fn modal(ui: &Ui, id: &str, width: f32, title: &str, add: impl FnOnce(&mut U
                     bottom: 18,
                 })
                 .show(ui, |ui| {
+                    // Each dialog takes its lists' heights from the window, so its buttons
+                    // stay on the screen (a scrolling body here would settle too short).
                     ui.set_width(width - 40.0);
                     add(ui);
                 });
@@ -616,13 +620,17 @@ impl Dialog for NewProject {
     fn show(&mut self, ui: &mut Ui, ide: &mut Ide) -> bool {
         let mut done = false;
         let mut browse = false;
-        let keep = modal(ui, "new project", 680.0, "New Project", |ui| {
+        // The page takes the width there is beside the list.
+        let width = (ui.ctx().content_rect().width() - 32.0).min(680.0);
+        let page = (width - 40.0 - 250.0 - 12.0 - 8.0).max(200.0);
+        let keep = modal(ui, "new project", width, "New Project", |ui| {
             let p = theme::p();
             ui.horizontal_top(|ui| {
                 ui.vertical(|ui| {
                     ui.set_width(250.0);
                     ui.spacing_mut().item_spacing.y = 1.0;
-                    let list = ScrollArea::vertical().id_salt("starters").max_height(460.0);
+                    let short = (ui.ctx().content_rect().height() - 230.0).clamp(140.0, 460.0);
+                    let list = ScrollArea::vertical().id_salt("starters").max_height(short);
                     list.show(ui, |ui| {
                         for (i, t) in ide.registry.templates.iter().enumerate() {
                             let (r, resp) = row(ui, 32.0, i == self.template, t.name);
@@ -642,17 +650,17 @@ impl Dialog for NewProject {
                 });
                 ui.add_space(12.0);
                 ui.vertical(|ui| {
-                    ui.set_width(360.0);
-                    ui.set_min_height(300.0);
+                    ui.set_width(page);
+                    ui.set_min_height((ui.ctx().content_rect().height() - 250.0).clamp(140.0, 300.0));
                     name_label(ui, "Name");
                     let id = Id::unique("project name");
                     focus_once(ui, id, &mut self.first);
-                    if field(ui, id, &mut self.name, "", 360.0).changed() {
+                    if field(ui, id, &mut self.name, "", page).changed() {
                         self.error.clear();
                     }
                     name_label(ui, "Location");
                     ui.horizontal(|ui| {
-                        field(ui, Id::unique("project place"), &mut self.place, "", 326.0);
+                        field(ui, Id::unique("project place"), &mut self.place, "", page - 34.0);
                         browse = icon_button(ui, "folder-open", "Choose a folder", false).clicked();
                     });
                     let full = PathBuf::from(&self.place).join(self.name.trim());
@@ -758,7 +766,9 @@ impl Dialog for RunConfigs {
         let mut done = false;
         let mut cancel = false;
         let types = ide.registry.run_types.clone();
-        let keep = modal(ui, "runs", 760.0, "Run Configurations", |ui| {
+        let width = (ui.ctx().content_rect().width() - 32.0).min(760.0);
+        let side = width - 324.0;
+        let keep = modal(ui, "runs", width, "Run Configurations", |ui| {
             let p = theme::p();
             ui.horizontal_top(|ui| {
                 ui.vertical(|ui| {
@@ -795,8 +805,8 @@ impl Dialog for RunConfigs {
                         });
                     });
                     ScrollArea::vertical()
-                        .max_height(330.0)
-                        .min_scrolled_height(330.0)
+                        .max_height((ui.ctx().content_rect().height() - 260.0).clamp(120.0, 330.0))
+                        .min_scrolled_height((ui.ctx().content_rect().height() - 260.0).clamp(120.0, 330.0))
                         .auto_shrink(false)
                         .show(ui, |ui| {
                             ui.spacing_mut().item_spacing.y = 0.0;
@@ -825,8 +835,8 @@ impl Dialog for RunConfigs {
                 });
                 ui.add_space(14.0);
                 ui.vertical(|ui| {
-                    ui.set_width(436.0);
-                    ui.set_min_height(360.0);
+                    ui.set_width(side);
+                    ui.set_min_height((ui.ctx().content_rect().height() - 230.0).clamp(140.0, 360.0));
                     let at = self.at;
                     let Some(c) = self.list.get_mut(at) else {
                         crate::widgets::empty(ui, "Nothing to run yet", "Add a configuration with +");
@@ -836,15 +846,15 @@ impl Dialog for RunConfigs {
                     let before = c.clone();
                     let id = |s: &str| Id::unique(("run config", s, at));
                     name_label(ui, "Name");
-                    field(ui, id("name"), &mut c.name, "", 436.0);
+                    field(ui, id("name"), &mut c.name, "", side);
                     name_label(ui, kind.map_or("What to run", |t| t.target_label()));
-                    field(ui, id("target"), &mut c.target, "", 436.0);
+                    field(ui, id("target"), &mut c.target, "", side);
                     name_label(ui, "Arguments");
-                    field(ui, id("args"), &mut c.args, "", 436.0);
+                    field(ui, id("args"), &mut c.args, "", side);
                     name_label(ui, "Folder, inside the project");
-                    field(ui, id("dir"), &mut c.dir, "The project folder", 436.0);
+                    field(ui, id("dir"), &mut c.dir, "The project folder", side);
                     name_label(ui, "Environment");
-                    let env = field(ui, id("env"), &mut self.env, "PORT=3000; MODE=test", 436.0).changed();
+                    let env = field(ui, id("env"), &mut self.env, "PORT=3000; MODE=test", side).changed();
                     if c.found {
                         ui.label(RichText::new("Found in the project. It is saved once you change it.").color(p.faint));
                     }

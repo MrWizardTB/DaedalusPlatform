@@ -225,10 +225,13 @@ fn text_area(ui: &mut Ui, ed: &mut Editor, ide: &mut Ide, body: Rect) {
     let caret_line = ed.line();
     let full = |y: f32| Rect::from_min_size(pos2(body.left(), y), vec2(body.width(), m.row));
     let stopped = ide.debug.line_in(&ed.path);
-    // The problem counts sit on the first line, on its own ground.
-    let mut under = p.editor;
-    let counts = pos2(body.right() - 30.0, body.top() + 14.0);
+    // The problem counts sit on the first line; it keeps its ground under them.
+    let counts_at: Option<Rect> = ui.data(|d| d.get_temp(Id::unique("problem counts")));
+    let mut under = None;
     for (l, line) in &rows {
+        if counts_at.is_some_and(|c| full(line.y).contains(c.center())) {
+            under = Some((full(line.y), p.editor));
+        }
         let ground = if stopped == Some(*l) {
             theme::mix(p.editor, p.accent, 0.35)
         } else if *l == caret_line && ed.carets.count() == 1 {
@@ -237,11 +240,10 @@ fn text_area(ui: &mut Ui, ed: &mut Editor, ide: &mut Ide, body: Rect) {
             continue;
         };
         ui.painter().rect_filled(full(line.y), 0.0, ground);
-        if full(line.y).contains(counts) {
-            under = ground;
+        if let Some((r, _)) = under.filter(|u| u.0 == full(line.y)) {
+            under = Some((r, ground));
         }
     }
-    ui.data_mut(|d| d.insert_temp(Id::unique("ground under the counts"), under));
     let paint_range = |start: usize, end: usize, c: Color32, round: f32| {
         let ((l0, c0), (l1, c1)) = (ed.buffer.line_col(start), ed.buffer.line_col(end));
         for (l, line) in rows.iter().filter(|r| (l0..=l1).contains(&r.0)) {
@@ -397,6 +399,11 @@ fn text_area(ui: &mut Ui, ed: &mut Editor, ide: &mut Ide, body: Rect) {
     let over = hovered.and_then(|q| hit(q).map(|h| (h, q)));
     mouse(ui, ed, ide, &r, target, pointer, &m, body);
 
+    // Over the letters of a long line, under the scroll bar.
+    if let (Some(c), Some((row, ground))) = (counts_at, under) {
+        let cover = Rect::from_min_max(pos2(c.left() - 4.0, row.top()), pos2(body.right(), row.bottom()));
+        ui.painter().rect_filled(cover, 0.0, ground);
+    }
     let bar = scroll_bars(ui, ed, id, body, &m, rows_total(ed, gone), most, widest);
     corner(ui, ed, ide, body, bar);
     hover(ui, ed, ide, over, &rows, left, m.row);

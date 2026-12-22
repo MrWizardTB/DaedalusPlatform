@@ -117,7 +117,7 @@ impl Commit {
                             ide.run_action("push");
                         }
                     }
-                    Err(e) => ide.note(Tone::Error, "Nothing was committed", &e),
+                    Err(e) => ide.note(Tone::Error, "Nothing was committed", &explain_commit_error(&e)),
                 }
                 ide.committed = true;
                 ide.reload_changed();
@@ -557,11 +557,30 @@ impl ToolWindow for Log {
     }
 }
 
+/// Git's own words, and for the error everybody meets first, what to do about it.
+fn explain_commit_error(e: &str) -> String {
+    if e.contains("Author identity unknown") || e.contains("Please tell me who you are") {
+        return "Git does not know your name yet. In the Terminal (Alt+F12), run\n\
+                git config --global user.name \"Your Name\"\n\
+                git config --global user.email \"you@example.com\"\n\
+                and commit again."
+            .to_string();
+    }
+    e.to_string()
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
     fn old_commits_show_their_date() {
         assert_eq!(super::when(951_782_400), "2000-02-29");
         assert_eq!(super::when(0), "1970-01-01");
+    }
+
+    #[test]
+    fn a_missing_name_says_what_to_do() {
+        let said = super::explain_commit_error("Author identity unknown\n\n*** Please tell me who you are.");
+        assert!(said.contains("git config --global user.name"));
+        assert_eq!(super::explain_commit_error("other"), "other");
     }
 }

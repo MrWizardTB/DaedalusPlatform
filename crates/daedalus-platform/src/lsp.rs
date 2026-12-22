@@ -681,7 +681,8 @@ fn snippet_part(c: &[char], at: &mut usize, out: &mut String, best: &mut Option<
     while let Some(&x) = c.get(*at) {
         *at += 1;
         match x {
-            '\\' if c.get(*at).is_some() => {
+            // Only "$", "}" and "\\" are escaped; any other backslash is the letter itself.
+            '\\' if c.get(*at).is_some_and(|y| matches!(y, '$' | '}' | '\\')) => {
                 out.push(c[*at]);
                 *at += 1;
             }
@@ -719,7 +720,7 @@ fn snippet_part(c: &[char], at: &mut usize, out: &mut String, best: &mut Option<
                         while let Some(&y) = c.get(*at) {
                             *at += 1;
                             match y {
-                                '\\' if c.get(*at).is_some() => {
+                                '\\' if c.get(*at).is_some_and(|y| matches!(y, '$' | '}' | '\\' | ',' | '|')) => {
                                     if first {
                                         out.push(c[*at]);
                                     }
@@ -987,6 +988,8 @@ mod tests {
         assert_eq!(snippet_stop("x${1|one,two|}").1, Some(1..4));
         assert_eq!(snippet_stop("<a>$0</a>").1, Some(3..3));
         assert_eq!(strip_snippet("a\\$b"), "a$b");
+        assert_eq!(strip_snippet(r"echo \n \. \\ \} ${1:x\}y}"), r"echo \n \. \ } x}y");
+        assert_eq!(strip_snippet(r"${1|a\,b,c|}"), "a,b");
         assert_eq!(strip_snippet("plain}"), "plain}");
     }
 

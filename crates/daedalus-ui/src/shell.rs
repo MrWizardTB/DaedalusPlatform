@@ -929,7 +929,9 @@ pub fn inspection(ui: &mut Ui, ide: &mut Ide, ed: &crate::editor::Editor, body: 
     if errors > 0 {
         parts.push(("error", p.red, errors.to_string()));
     }
+    let at = egui::Id::unique("problem counts");
     if parts.is_empty() {
+        ui.data_mut(|d| d.remove::<Rect>(at));
         return;
     }
     // Left of the scroll bar, on the first line.
@@ -949,13 +951,12 @@ pub fn inspection(ui: &mut Ui, ide: &mut Ide, ed: &crate::editor::Editor, body: 
         .sum();
     let r = Rect::from_min_max(pos2(end - width - 2.0, y - 10.0), pos2(end + 6.0, y + 10.0));
     let resp = ui.interact(r, ui.scope_id().with("inspection"), Sense::click());
-    // Over a long line the counts keep the line's own ground, so no box shows.
-    let under: Color32 = ui
-        .data(|d| d.get_temp(egui::Id::unique("ground under the counts")))
-        .unwrap_or(p.editor);
-    // To the edge, so no letter shows on either side.
-    let cover = Rect::from_min_max(r.min - vec2(4.0, 0.0), pos2(body.right(), r.max.y));
-    ui.painter().rect_filled(cover, 0.0, under);
+    // The editor covers the letters under it (with the line's own ground) on its next
+    // frame, before its scroll bar.
+    if ui.data(|d| d.get_temp::<Rect>(at)) != Some(r) {
+        ui.ctx().request_repaint();
+    }
+    ui.data_mut(|d| d.insert_temp(at, r));
     if resp.hovered() {
         ui.painter().rect_filled(r, theme::R_ROW, p.hover);
     }
