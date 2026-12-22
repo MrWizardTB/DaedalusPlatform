@@ -352,7 +352,8 @@ impl Ide {
     /// Puts the chosen fonts in use, once the fonts of the computer are known. A font
     /// that cannot be read is told once, and the bundled one is used.
     pub fn apply_fonts(&mut self) {
-        let want = (self.settings.editor_font.clone(), self.settings.ui_font.clone());
+        let s = &self.settings;
+        let want = (s.editor_font.clone(), s.editor_fallback.clone(), s.ui_font.clone());
         if want == self.looks.fonts_now {
             return;
         }
@@ -360,7 +361,7 @@ impl Ide {
             self.find_fonts();
             return;
         };
-        let (chosen, problems) = crate::fonts::choose(&families, &want.0, &want.1);
+        let (chosen, problems) = crate::fonts::choose(&families, &want.0, &want.1, &want.2);
         theme::set_fonts(&self.ctx, &chosen);
         self.looks.fonts_now = want;
         if problems != self.looks.fonts_told {
@@ -433,7 +434,7 @@ impl Ide {
                     );
                 }
                 // Read again: a font may have changed, though its name did not.
-                ide.looks.fonts_now = (String::new(), String::new());
+                ide.looks.fonts_now = Default::default();
                 ide.apply_fonts();
             },
         );
@@ -1148,6 +1149,8 @@ impl Ide {
 
     /// `false` if it could not be saved.
     fn save_tab(&mut self, i: usize) -> bool {
+        // A second view's text is in the tab of its file.
+        let i = self.text_of(i);
         let s = &self.settings;
         let (trim, newline) = (s.trim_on_save, s.final_newline);
         let Some(Tab {
@@ -1186,7 +1189,7 @@ impl Ide {
             crate::code::format(self, true);
             return;
         }
-        self.save_now(self.text_of(self.active));
+        self.save_now(self.active);
     }
 
     pub fn save_now(&mut self, i: usize) {
@@ -1625,6 +1628,27 @@ mod tests {
         // Each frame puts the split right: the pane left shows the second view.
         i.settle_views();
         assert_eq!(i.split.as_ref().map(|s| s.other), Some(i.tabs[1].id));
+    }
+
+    #[test]
+    fn a_view_keeps_its_place_when_the_other_writes_above_it() {
+        let (mut i, a, _) = ide("split-follow");
+        i.open(&a);
+        i.split(false);
+        // The second view on "three", with it selected.
+        i.editor_mut().unwrap().carets = daedalus_platform::text::Carets::one(Caret::select(8, 13));
+        // The first view writes a line at the top.
+        i.active = 0;
+        let e = i.editor_mut().unwrap();
+        let mut at = e.carets.clone();
+        let edit = daedalus_platform::text::Edit::new(0..0, "zero\n");
+        e.buffer
+            .apply(vec![edit], &mut at, daedalus_platform::text::EditKind::Other);
+        // Back in the second view, the same word is selected.
+        i.active = 1;
+        let e = i.editor_mut().unwrap();
+        let c = e.carets.primary();
+        assert_eq!(e.buffer.slice(c.range()), "three");
     }
 
     #[test]

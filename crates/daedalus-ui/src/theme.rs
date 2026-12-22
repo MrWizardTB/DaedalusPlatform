@@ -647,12 +647,19 @@ fn fonts(chosen: &crate::fonts::Chosen) -> FontDefinitions {
         ),
         (FontFamily::Name("brand".into()), "brand", Vec::new()),
     ];
-    let code = first("code", chosen.editor.as_ref());
+    // The fallback only fills in letters: the bundled code font stays ahead of it
+    // when no code font was chosen.
+    let mut code = first("code", chosen.editor.as_ref());
+    if code.is_empty() {
+        code.push("mono".to_string());
+    }
+    code.extend(first("fallback", chosen.fallback.as_ref()));
     for (family, name, mut list) in lists {
         list.extend([name.to_string(), "mono".to_string()]);
         f.families.insert(family, list);
     }
     let mut list = code;
+    // Behind the chosen ones: the bundled code font, then the interface font.
     list.extend(["mono".to_string(), "regular".to_string()]);
     f.families.insert(FontFamily::Monospace, list);
     f

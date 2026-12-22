@@ -2463,7 +2463,7 @@ fn appearance(ui: &mut Ui, ide: &mut Ide) {
     icon_packs(ui, ide);
     ui.add_space(8.0);
     name_label(ui, "Font of menus and windows");
-    font_choice(ui, ide, false);
+    font_choice(ui, ide, FontFor::Ui);
     slider(ui, "Size", &mut ide.settings.ui_font_size, 11.0..=17.0, 1.0);
     ui.add_space(8.0);
     name_label(ui, "Size of the whole window");
@@ -2813,7 +2813,10 @@ const SAMPLE: &str = "function total(cart) {\n  // Every price, once per item\n 
 
 fn font(ui: &mut Ui, ide: &mut Ide) {
     name_label(ui, "Font");
-    font_choice(ui, ide, true);
+    font_choice(ui, ide, FontFor::Code);
+    ui.add_space(4.0);
+    ui.label(RichText::new("Fallback font, for letters the font lacks").color(theme::p().dim));
+    font_choice(ui, ide, FontFor::Fallback);
     ui.add_space(4.0);
     let s = &mut ide.settings;
     slider(ui, "Font size", &mut s.font_size, 9.0..=28.0, 1.0);
@@ -2855,15 +2858,23 @@ fn font(ui: &mut Ui, ide: &mut Ide) {
     fonts_folder(ui, ide);
 }
 
-/// The font of the editor (`code`) or of the interface, from the fonts there are.
-fn font_choice(ui: &mut Ui, ide: &mut Ide, code: bool) {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum FontFor {
+    Code,
+    Fallback,
+    Ui,
+}
+
+/// The font of the editor, its fallback or the interface, from the fonts there are.
+fn font_choice(ui: &mut Ui, ide: &mut Ide, what: FontFor) {
+    let code = what == FontFor::Code;
     let p = theme::p();
     let only_id = Id::unique("only code fonts");
     let mut only = ui.data(|d| d.get_temp::<bool>(only_id)).unwrap_or(true);
-    let bundled = if code {
-        "JetBrains Mono (comes with the IDE)"
-    } else {
-        "Inter (comes with the IDE)"
+    let bundled = match what {
+        FontFor::Code => "JetBrains Mono (comes with the IDE)",
+        FontFor::Fallback => "None: the fonts that come with the IDE",
+        FontFor::Ui => "Inter (comes with the IDE)",
     };
     let Some(families) = ide.looks.families.clone() else {
         ide.find_fonts();
@@ -2880,17 +2891,17 @@ fn font_choice(ui: &mut Ui, ide: &mut Ide, code: bool) {
             .iter()
             .map(|f| (f.name.clone(), if f.own { "fonts folder" } else { "" })),
     );
-    let chosen = if code {
-        &mut ide.settings.editor_font
-    } else {
-        &mut ide.settings.ui_font
+    let chosen = match what {
+        FontFor::Code => &mut ide.settings.editor_font,
+        FontFor::Fallback => &mut ide.settings.editor_fallback,
+        FontFor::Ui => &mut ide.settings.ui_font,
     };
     let now = if chosen.is_empty() {
         bundled.to_string()
     } else {
         chosen.clone()
     };
-    let id = Id::unique(("font choice", code));
+    let id = Id::unique(("font choice", what));
     if let Some(i) = widgets::dropdown_find(ui, id, &now, &items, 360.0) {
         *chosen = if i == 0 { String::new() } else { items[i].0.clone() };
     }

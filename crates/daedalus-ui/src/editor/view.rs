@@ -1402,7 +1402,7 @@ fn hover(
     left: f32,
     row: f32,
 ) {
-    let id = Id::unique("editor hover");
+    let id = Id::unique(("editor hover", &ed.path, ed.view));
     let inside = ui.memory(|m| m.area_rect(id)).is_some_and(|r| {
         ui.input(|i| i.pointer.hover_pos())
             .is_some_and(|q| r.expand(4.0).contains(q))
@@ -1537,7 +1537,7 @@ fn popups(ui: &mut Ui, ed: &mut Editor, ide: &mut Ide, caret: Pos2, row: f32, cw
         }
         job.wrap.max_width = 620.0;
         let at = caret - vec2(0.0, 6.0);
-        Area::new(Id::unique("signature"))
+        Area::new(Id::unique(("signature", &ed.path, ed.view)))
             .order(Order::Foreground)
             .pivot(Align2::LEFT_BOTTOM)
             .fixed_pos(at)
@@ -1560,7 +1560,7 @@ fn popups(ui: &mut Ui, ed: &mut Editor, ide: &mut Ide, caret: Pos2, row: f32, cw
             (pos2(x, caret.y - 4.0), Align2::LEFT_BOTTOM)
         };
         let width = 440.0;
-        let area = Area::new(Id::unique("completion"))
+        let area = Area::new(Id::unique(("completion", &ed.path, ed.view)))
             .order(Order::Foreground)
             .pivot(pivot)
             .fixed_pos(at)
@@ -1621,7 +1621,7 @@ fn popups(ui: &mut Ui, ed: &mut Editor, ide: &mut Ide, caret: Pos2, row: f32, cw
         let docs = c.docs.as_ref().map(|d| d.1.clone()).filter(|d| !d.trim().is_empty());
         let r = shown.response.rect;
         if let Some(d) = docs.filter(|_| r.right() + 340.0 < screen.right()) {
-            Area::new(Id::unique("completion docs"))
+            Area::new(Id::unique(("completion docs", &ed.path, ed.view)))
                 .order(Order::Foreground)
                 .fixed_pos(pos2(r.right() + 4.0, r.top()))
                 .show(ui.ctx(), |ui| {
@@ -1641,7 +1641,7 @@ fn popups(ui: &mut Ui, ed: &mut Editor, ide: &mut Ide, caret: Pos2, row: f32, cw
     if let Some(fixes) = &ed.fixes {
         let mut chosen = None;
         let at = pos2(caret.x, caret.y + row + 4.0);
-        Area::new(Id::unique("fixes"))
+        Area::new(Id::unique(("fixes", &ed.path, ed.view)))
             .order(Order::Foreground)
             .fixed_pos(at)
             .constrain(true)
@@ -1753,7 +1753,7 @@ fn find_bar(ui: &mut Ui, ed: &mut Editor, ide: &mut Ide, bar: Rect) {
     ui.painter()
         .hline(bar.x_range(), bar.bottom() - 0.5, Stroke::new(1.0, p.line));
     let s = ide.syntaxes.clone();
-    let id = Id::unique(("find", &ed.path));
+    let id = Id::unique(("find", &ed.path, ed.view));
     widgets::area(ui, "find", bar.shrink2(vec2(10.0, 5.0)), |ui| {
         ui.spacing_mut().item_spacing = vec2(4.0, 6.0);
         ui.horizontal(|ui| {

@@ -27,6 +27,9 @@ pub struct Settings {
     /// The editor's font, a family installed or in the fonts folder; empty is the
     /// bundled one.
     pub editor_font: String,
+    /// Where the editor's font lacks a letter (Greek, CJK, signs), it comes from this
+    /// one first; empty goes straight to the bundled fonts.
+    pub editor_fallback: String,
     /// The font of menus and windows; empty is the bundled one.
     pub ui_font: String,
     pub ui_font_size: f32,
@@ -79,6 +82,7 @@ impl Default for Settings {
             code_colors: BTreeMap::new(),
             accent: String::new(),
             editor_font: String::new(),
+            editor_fallback: String::new(),
             ui_font: String::new(),
             ui_font_size: 13.0,
             icons: String::new(),

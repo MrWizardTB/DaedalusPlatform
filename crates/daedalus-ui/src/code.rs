@@ -515,11 +515,24 @@ fn answer(ide: &mut Ide, i: usize, why: Ask, result: Result<Value, String>) {
         }
         Ask::Hover { path, pos } => {
             let text = lsp::markup(&v["contents"]);
-            if let Some(e) = ide.editor_of(&path).filter(|e| e.hover.pos == pos && !text.is_empty()) {
-                if !e.hover.text.is_empty() {
-                    e.hover.text.push_str("\n\n");
+            if text.is_empty() {
+                return;
+            }
+            // The view that asked may be the one put away, of a file in both panes.
+            let mut hover = ide.editor_of(&path).map(|e| &mut e.hover).filter(|h| h.pos == pos);
+            if hover.is_none() {
+                hover = ide.tabs.iter_mut().find_map(|t| match &mut t.content {
+                    crate::ide::Content::Mirror(m) if t.path.as_deref() == Some(path.as_path()) => {
+                        Some(m.view.hover_mut()).filter(|h| h.pos == pos)
+                    }
+                    _ => None,
+                });
+            }
+            if let Some(h) = hover {
+                if !h.text.is_empty() {
+                    h.text.push_str("\n\n");
                 }
-                e.hover.text.push_str(&text);
+                h.text.push_str(&text);
             }
         }
         Ask::Signature { path } => {

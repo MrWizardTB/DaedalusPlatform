@@ -196,12 +196,14 @@ pub fn read(face: &Face) -> Result<egui::FontData, String> {
 #[derive(Clone, Default)]
 pub struct Chosen {
     pub editor: Option<Arc<egui::FontData>>,
+    /// For the letters the editor's font lacks.
+    pub fallback: Option<Arc<egui::FontData>>,
     /// Regular, medium, semibold and light.
     pub ui: Option<[Arc<egui::FontData>; 4]>,
 }
 
 /// Reads the chosen families. What cannot be used is told, and the bundled font is used.
-pub fn choose(families: &[Family], editor: &str, ui: &str) -> (Chosen, Vec<String>) {
+pub fn choose(families: &[Family], editor: &str, fallback: &str, ui: &str) -> (Chosen, Vec<String>) {
     let mut problems = Vec::new();
     let mut find = |name: &str| -> Option<&Family> {
         if name.is_empty() {
@@ -214,6 +216,7 @@ pub fn choose(families: &[Family], editor: &str, ui: &str) -> (Chosen, Vec<Strin
         f
     };
     let editor_family = find(editor).cloned();
+    let fallback_family = find(fallback).cloned();
     let ui_family = find(ui).cloned();
     let mut load = |family: &Family, weight: f32| -> Option<Arc<egui::FontData>> {
         let face = nearest(family, weight)?;
@@ -226,12 +229,13 @@ pub fn choose(families: &[Family], editor: &str, ui: &str) -> (Chosen, Vec<Strin
         }
     };
     let editor = editor_family.and_then(|f| load(&f, 400.0));
+    let fallback = fallback_family.and_then(|f| load(&f, 400.0));
     let ui = ui_family.and_then(|f| {
         let regular = load(&f, 400.0)?;
         let mut weight = |w: f32| load(&f, w).unwrap_or_else(|| regular.clone());
         Some([regular.clone(), weight(500.0), weight(600.0), weight(300.0)])
     });
-    (Chosen { editor, ui }, problems)
+    (Chosen { editor, fallback, ui }, problems)
 }
 
 #[cfg(test)]
@@ -266,13 +270,13 @@ mod tests {
         assert_eq!(broken, ["Broken.ttf"], "a file that cannot be read is named");
         let jb = all.iter().find(|f| f.own && f.name == "JetBrains Mono").expect("found");
         assert!(jb.mono);
-        let (chosen, problems) = choose(&all, "JetBrains Mono", "Nowhere Sans");
-        assert!(chosen.editor.is_some() && chosen.ui.is_none());
+        let (chosen, problems) = choose(&all, "JetBrains Mono", "JetBrains Mono", "Nowhere Sans");
+        assert!(chosen.editor.is_some() && chosen.fallback.is_some() && chosen.ui.is_none());
         assert_eq!(problems.len(), 1, "{problems:?}");
         // A file that breaks after it was found is told, not given to egui.
         let mut gone = jb.clone();
         gone.faces[0].path = dir.join("Broken.ttf");
-        let (chosen, problems) = choose(&[gone], "JetBrains Mono", "");
+        let (chosen, problems) = choose(&[gone], "JetBrains Mono", "", "");
         assert!(chosen.editor.is_none() && problems.len() == 1, "{problems:?}");
     }
 }

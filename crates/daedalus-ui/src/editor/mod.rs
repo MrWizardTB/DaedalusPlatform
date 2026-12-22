@@ -138,9 +138,16 @@ pub struct View {
     grown: Vec<Caret>,
     wrap: Option<bool>,
     find: Find,
+    /// The version of the text when it was put away, and where its top line began.
+    seen: Option<(u64, usize)>,
 }
 
 impl View {
+    /// What the mouse rests on in this view, for a reply that comes while it is put away.
+    pub fn hover_mut(&mut self) -> &mut Hover {
+        &mut self.hover
+    }
+
     /// A second view of `ed`, at the same place, known by `id`.
     pub fn of(ed: &Editor, id: u64) -> Self {
         Self {
@@ -158,6 +165,7 @@ impl Editor {
     /// text may have changed while the view was away: its carets are kept in it.
     pub fn swap_view(&mut self, v: &mut View) {
         use std::mem::swap;
+        let seen = v.seen.take();
         swap(&mut self.view, &mut v.id);
         swap(&mut self.carets, &mut v.carets);
         swap(&mut self.scroll, &mut v.scroll);
@@ -172,6 +180,28 @@ impl Editor {
         swap(&mut self.grown, &mut v.grown);
         swap(&mut self.wrap, &mut v.wrap);
         swap(&mut self.find, &mut v.find);
+        // The view put away remembers the text it saw.
+        let top = v.visible.start.min(self.buffer.len_lines().saturating_sub(1));
+        v.seen = Some((self.buffer.version(), self.buffer.rope().line_to_char(top)));
+        // The view coming back follows what was written in the other one meanwhile:
+        // its carets stay with their text, and so does its top line.
+        if let Some((version, top_at)) = seen {
+            let b = &self.buffer;
+            if let Some(now) = b.follow(version, top_at) {
+                let (old_top, new_top) = (self.visible.start, b.rope().char_to_line(now.min(b.rope().len_chars())));
+                if old_top > 0 && new_top != old_top {
+                    let row = self.scroll.y / old_top as f32;
+                    self.scroll.y = (self.scroll.y + (new_top as f32 - old_top as f32) * row).max(0.0);
+                }
+            }
+            let follow = |p: usize| b.follow(version, p).unwrap_or(p);
+            self.carets.map(|c| Caret {
+                anchor: follow(c.anchor),
+                head: follow(c.head),
+                goal: c.goal,
+            });
+            self.rows = None;
+        }
         self.carets.clamp(self.buffer.rope().len_chars());
     }
 }

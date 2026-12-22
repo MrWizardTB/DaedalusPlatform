@@ -62,7 +62,13 @@ pub struct Buffer {
     /// Length of `undo` when the file was last saved; `None` if that state is gone.
     saved: Option<usize>,
     changes: Vec<Change>,
+    /// The last edits, as (version after it, start, characters removed, characters
+    /// put in), so a place in an older version can be followed to now.
+    log: std::collections::VecDeque<(u64, usize, usize, usize)>,
 }
+
+/// How many edits a place can be followed through.
+const LOG: usize = 4096;
 
 impl Buffer {
     pub fn new(text: &str) -> Self {
@@ -80,6 +86,7 @@ impl Buffer {
             redo: Vec::new(),
             saved: Some(0),
             changes: Vec::new(),
+            log: std::collections::VecDeque::new(),
         }
     }
 
@@ -331,7 +338,38 @@ impl Buffer {
             new_end: point(r, new_end),
         });
         self.version += 1;
+        if self.log.len() == LOG {
+            self.log.pop_front();
+        }
+        let inserted = new_end - e.range.start;
+        self.log
+            .push_back((self.version, e.range.start, e.range.len(), inserted));
         removed
+    }
+
+    /// Where a place of the text as it was at `version` is now: after what was put in
+    /// before it, at the start of what was taken away around it. `None` when the
+    /// edits since then are no longer known.
+    pub fn follow(&self, version: u64, pos: usize) -> Option<usize> {
+        if version == self.version {
+            return Some(pos);
+        }
+        let first = self.log.front()?.0;
+        if version + 1 < first {
+            return None;
+        }
+        let mut p = pos;
+        for &(v, start, removed, inserted) in &self.log {
+            if v <= version {
+                continue;
+            }
+            if p >= start + removed && (removed > 0 || p > start) {
+                p = p - removed + inserted;
+            } else if p > start {
+                p = start;
+            }
+        }
+        Some(p)
     }
 }
 
@@ -353,6 +391,28 @@ fn shift(pos: usize, edits: &[Edit]) -> usize {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_place_is_followed_through_later_edits() {
+        let mut b = Buffer::new("one\ntwo\nthree\n");
+        let mut c = Carets::default();
+        let then = b.version();
+        let at = 8; // the "t" of "three"
+        b.apply(vec![Edit::new(0..0, "zero\n")], &mut c, EditKind::Other);
+        b.apply(vec![Edit::new(4..7, "2")], &mut c, EditKind::Other); // "two" in old terms moved, still before
+        let now = b.follow(then, at).unwrap();
+        assert_eq!(b.slice(now..now + 5), "three");
+        // Taken away around it: the place is where that text was.
+        let v = b.version();
+        b.apply(vec![Edit::new(now - 1..now + 2, "")], &mut c, EditKind::Other);
+        assert_eq!(b.follow(v, now), Some(now - 1));
+        // Undo is followed too.
+        let v = b.version();
+        b.undo(&mut c);
+        assert_eq!(b.follow(v, now - 1), Some(now - 1));
+        assert_eq!(b.follow(b.version(), 3), Some(3));
+    }
+
     use super::*;
 
     fn buf(t: &str) -> (Buffer, Carets) {

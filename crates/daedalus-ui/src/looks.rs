@@ -41,7 +41,7 @@ pub struct Looks {
     /// The fonts looked for now.
     pub looking: bool,
     /// The editor's and the interface's font in use, as chosen.
-    pub fonts_now: (String, String),
+    pub fonts_now: (String, String, String),
     pub fonts_told: Vec<String>,
     /// The icon pack in use: "" for the built-in icons.
     pub pack_now: String,
