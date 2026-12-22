@@ -421,9 +421,17 @@ impl Ide {
         let config = self.env.config.clone();
         self.jobs.run(
             move || crate::fonts::scan(&config),
-            |ide, families| {
+            |ide, (families, broken)| {
                 ide.looks.looking = false;
                 ide.looks.families = Some(Arc::new(families));
+                if !broken.is_empty() {
+                    let files: Vec<String> = broken.iter().map(|f| format!("{f} cannot be read.")).collect();
+                    ide.note(
+                        Tone::Warning,
+                        "Some files of the fonts folder are left out",
+                        &files.join("\n"),
+                    );
+                }
                 // Read again: a font may have changed, though its name did not.
                 ide.looks.fonts_now = (String::new(), String::new());
                 ide.apply_fonts();

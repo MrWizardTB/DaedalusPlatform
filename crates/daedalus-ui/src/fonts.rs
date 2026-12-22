@@ -35,16 +35,28 @@ pub fn fonts_dir(config: &Path) -> PathBuf {
 }
 
 /// Every family there is, by name: the fonts folder's and the computer's.
-pub fn scan(config: &Path) -> Vec<Family> {
+/// The families of the fonts folder and of the computer, and the files of the fonts
+/// folder that could not be read.
+pub fn scan(config: &Path) -> (Vec<Family>, Vec<String>) {
     let mut c = Collection::new(CollectionOptions {
         shared: false,
         system_fonts: true,
     });
     let mut all: BTreeMap<String, Family> = BTreeMap::new();
     // The fonts folder first: its files win over installed ones of the same name.
-    for path in files(&fonts_dir(config)) {
-        let Ok(data) = std::fs::read(&path) else { continue };
-        for (id, fonts) in c.register_fonts(Blob::from(data), None) {
+    let dir = fonts_dir(config);
+    let mut broken = Vec::new();
+    for path in files(&dir) {
+        let name = || path.strip_prefix(&dir).unwrap_or(&path).display().to_string();
+        let Ok(data) = std::fs::read(&path) else {
+            broken.push(name());
+            continue;
+        };
+        let found = c.register_fonts(Blob::from(data), None);
+        if found.is_empty() {
+            broken.push(name());
+        }
+        for (id, fonts) in found {
             let Some(name) = c.family_name(id).map(str::to_string) else {
                 continue;
             };
@@ -78,7 +90,7 @@ pub fn scan(config: &Path) -> Vec<Family> {
             add(&mut all, name, faces, mono_of(&fonts), false);
         }
     }
-    all.into_values().collect()
+    (all.into_values().collect(), broken)
 }
 
 fn add(all: &mut BTreeMap<String, Family>, name: String, faces: Vec<Face>, mono: bool, own: bool) {
@@ -250,7 +262,8 @@ mod tests {
         std::fs::create_dir_all(dir.join("more")).expect("dir");
         std::fs::write(dir.join("more/Mono.ttf"), MONO).expect("w");
         std::fs::write(dir.join("Broken.ttf"), &MONO[..4000]).expect("w");
-        let all = scan(&config);
+        let (all, broken) = scan(&config);
+        assert_eq!(broken, ["Broken.ttf"], "a file that cannot be read is named");
         let jb = all.iter().find(|f| f.own && f.name == "JetBrains Mono").expect("found");
         assert!(jb.mono);
         let (chosen, problems) = choose(&all, "JetBrains Mono", "Nowhere Sans");
