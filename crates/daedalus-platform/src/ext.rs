@@ -430,6 +430,8 @@ pub struct Generator {
 pub struct Starter {
     /// What it writes, in a few words: "Express 5, a JSON route and a page".
     pub about: &'static str,
+    /// What the framework's own generator makes instead, in a few words.
+    pub generator: &'static str,
     /// Paths and texts, for this project and package manager.
     pub files: fn(&ProjectInfo, manager: &str) -> Vec<(String, String)>,
     /// Opened first.

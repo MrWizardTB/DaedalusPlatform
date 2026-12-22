@@ -251,8 +251,14 @@ impl Dialog for InstallPlugin {
             let name = staged.plugin.manifest.name.clone();
             match staged.commit(&ide.env.config) {
                 Ok(done) => {
-                    ide.plugins_removed.retain(|r| r != &done.manifest.id);
-                    ide.plugins_added.push((name.clone(), done.manifest.version.clone()));
+                    let id = done.manifest.id.clone();
+                    ide.plugins_removed.retain(|r| r != &id);
+                    ide.plugins_added.retain(|(a, _, _)| a != &id);
+                    // One already running comes back as the new version: not listed twice.
+                    if !ide.plugins.iter().any(|p| p.id == id) {
+                        ide.plugins_added
+                            .push((id, name.clone(), done.manifest.version.clone()));
+                    }
                     let text = format!(
                         "{name} {} is in {}. Restart the IDE to use it.",
                         done.manifest.version,
@@ -300,11 +306,18 @@ fn begin_uninstall(ide: &mut Ide, info: &PluginInfo) {
                 if ide.settings.theme.starts_with(&mine) {
                     ide.settings.theme = "dark".into();
                 }
+                if ide.settings.scheme.starts_with(&mine) {
+                    ide.settings.scheme = String::new();
+                }
                 if ide.settings.icons.starts_with(&mine) {
                     ide.settings.icons = String::new();
                 }
                 ide.save_settings();
-                ide.plugins_removed.push(id.to_string());
+                ide.apply_look();
+                ide.plugins_added.retain(|(a, _, _)| a != id);
+                if ide.plugins.iter().any(|p| p.id == id) {
+                    ide.plugins_removed.push(id.to_string());
+                }
                 ide.note(
                     Tone::Good,
                     "The plugin is uninstalled",
@@ -444,12 +457,12 @@ fn list(ui: &mut Ui, ide: &mut Ide, v: &mut View, height: f32) {
                     ui.label(RichText::new(title).font(theme::medium(12.0)).color(p.dim));
                 });
                 // Installed since the start: shown, to come at the next one.
-                let added: Vec<(String, String)> = if installed {
+                let added: Vec<(String, String, String)> = if installed {
                     ide.plugins_added.clone()
                 } else {
                     Vec::new()
                 };
-                for (name, version) in &added {
+                for (_, name, version) in &added {
                     let (r, _) = row(ui, 44.0, false, name);
                     icons::mono(
                         ui.painter(),

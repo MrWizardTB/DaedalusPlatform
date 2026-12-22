@@ -46,6 +46,11 @@ impl InstalledPlugin {
 
 /// Runs `command` in the Terminal, in the project's folder (or the home folder).
 fn run_command(ide: &mut Ide, title: &str, command: &str) {
+    // In Safe Mode nothing starts in the project, a plugin's command neither.
+    if ide.project.is_some() && !ide.trusted {
+        ide.dialogs.push(Box::new(crate::dialogs::Trust));
+        return;
+    }
     let dir: PathBuf = ide.project.as_ref().map_or_else(
         || std::env::var_os("HOME").map_or_else(std::env::temp_dir, PathBuf::from),
         |p| p.root.clone(),

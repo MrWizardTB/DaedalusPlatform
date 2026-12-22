@@ -33,6 +33,14 @@ pub fn modal(ui: &Ui, id: &str, width: f32, title: &str, add: impl FnOnce(&mut U
     // (choosing in a list, an error line) does not jump: it only grows downwards. It
     // first opens in the middle, as before; it moves up only to stay on the screen.
     let screen = ui.ctx().content_rect();
+    // Not shown in the frame before: opened anew (whichever way it was closed), so in
+    // the middle again.
+    let this_frame = ui.ctx().cumulative_frame_nr();
+    let last: Option<u64> = ui.data(|d| d.get_temp(id.with("shown")));
+    if last.is_none_or(|f| f + 1 < this_frame) {
+        ui.data_mut(|d| d.remove::<f32>(id.with("first height")));
+    }
+    ui.data_mut(|d| d.insert_temp(id.with("shown"), this_frame));
     let first: Option<f32> = ui.data(|d| d.get_temp(id.with("first height")));
     let mut area = Modal::default_area(id);
     if let Some(first) = first {
@@ -92,12 +100,7 @@ pub fn modal(ui: &Ui, id: &str, width: f32, title: &str, add: impl FnOnce(&mut U
         }
         d.insert_temp(id.with("height"), height);
     });
-    let open = r.inner && !r.should_close();
-    if !open {
-        // Opened again, it starts in the middle once more.
-        ui.data_mut(|d| d.remove::<f32>(id.with("first height")));
-    }
-    open
+    r.inner && !r.should_close()
 }
 
 pub fn buttons(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
@@ -951,11 +954,7 @@ impl NewProject {
         };
         for (by_generator, title, about) in [
             (false, "Daedalus".to_string(), s.about.to_string()),
-            (
-                true,
-                format!("{name}'s generator"),
-                "Runs in the Terminal and asks its own questions".to_string(),
-            ),
+            (true, format!("{name}'s generator"), s.generator.to_string()),
         ] {
             let on = self.by_generator == by_generator;
             let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
@@ -1125,7 +1124,7 @@ impl Dialog for NewProject {
                         let how = if self.starter(ide).is_some() {
                             "Daedalus writes the project, then installs its packages in the Terminal. To run the generator by hand, copy its command.".to_string()
                         } else {
-                            "It runs in the Terminal, in the new folder, and asks its own questions there.".into()
+                            "It runs in the Terminal, in the new folder; answer its questions there if it asks any.".into()
                         };
                         ui.add(
                             egui::Label::new(RichText::new(how).color(p.faint).font(theme::ui(12.0))).wrap(),
@@ -1150,10 +1149,13 @@ impl Dialog for NewProject {
                 .to_path_buf();
             // This dialog comes back with the chosen folder.
             let (name, start, manager, git) = (self.name.clone(), self.start, self.manager, self.git);
+            let (by_generator, description, author) =
+                (self.by_generator, self.description.clone(), self.author.clone());
             ide.dialogs
                 .push(Box::new(Folder::new("Location", "Choose", &from, move |ide, p| {
                     let mut n = Self::new(ide);
                     (n.name, n.place, n.start, n.manager, n.git) = (name.clone(), p.into(), start, manager, git);
+                    (n.by_generator, n.description, n.author) = (by_generator, description.clone(), author.clone());
                     ide.dialogs.push(Box::new(n));
                 })));
             return false;

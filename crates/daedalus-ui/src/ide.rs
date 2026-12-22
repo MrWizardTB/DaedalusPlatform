@@ -160,9 +160,9 @@ pub struct Ide {
     pub plugin_choice: daedalus_platform::plugins::Selection,
     /// The plugins turned off in the settings when the IDE started.
     pub disabled_at_start: Vec<String>,
-    /// Plugins installed since the IDE started (name and version), and those
+    /// Plugins installed since the IDE started (id, name and version), and those
     /// uninstalled (id): they come and go at the next start.
-    pub plugins_added: Vec<(String, String)>,
+    pub plugins_added: Vec<(String, String, String)>,
     pub plugins_removed: Vec<String>,
     pub jobs: Jobs<Ide>,
 
