@@ -60,7 +60,7 @@ fn run_command(ide: &mut Ide, title: &str, command: &str) {
         args: vec!["-c".into(), command.into()],
         ..Launch::default()
     };
-    crate::run::generate(ide, title, &launch, &dir, false);
+    crate::run::generate(ide, title, &launch, &dir, None);
 }
 
 impl Plugin for InstalledPlugin {

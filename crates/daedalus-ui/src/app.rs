@@ -287,9 +287,11 @@ impl Boot {
             x.actions.push(a);
         }
         let product = &self.product;
+        let mut env = Env::new(product.folder);
+        env.add_bundled_path(&x.core.bundled_path);
         let mut ide = Ide::new(
             ctx.clone(),
-            Env::new(product.folder),
+            env,
             Setup {
                 name: product.name,
                 version: product.version,

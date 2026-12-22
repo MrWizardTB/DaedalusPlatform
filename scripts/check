@@ -9,3 +9,14 @@ for d in . ../Daedalus*/; do
   echo "== $(basename "$(cd "$d" && pwd)")"
   (cd "$d" && "$safe" fmt --check && "$safe" clippy -q --all-targets -- -D warnings && "$safe" test -q)
 done
+# The core alone must start: the plain edition, with no plugins, on a screen of its own.
+if command -v Xvfb >/dev/null && command -v python3 >/dev/null; then
+  echo "== the plain edition starts"
+  "$safe" build -q -p daedalus-plain
+  out=$(mktemp -d)
+  said=$(FRESH=1 NOCURSOR=1 scripts/look ../.build/debug/daedalus-plain "$out/plain" - wait:6 shot:up 2>&1 || true)
+  if [ ! -s "$out/plain-up.png" ] || printf '%s' "$said" | grep -q "ended by itself"; then
+    echo "The plain edition did not start:"; cat "$out/plain.log"; exit 1
+  fi
+  rm -rf "$out"
+fi

@@ -422,6 +422,8 @@ pub struct Generator {
     /// The project as the IDE writes it itself, with the framework already set up;
     /// `None` where only the generator makes one.
     pub starter: Option<Starter>,
+    /// A file in the folder once the generator has made the project; Git starts then.
+    pub made: &'static str,
 }
 
 /// A framework's project as the IDE writes it: the files, then the packages are
@@ -461,6 +463,9 @@ pub struct Registry {
     pub package_managers: Vec<PackageManager>,
     /// Folders that are built or downloaded, never written by hand.
     pub generated_dirs: Vec<&'static str>,
+    /// Folders inside what was installed with the IDE whose programs come after the
+    /// user's PATH, such as a runtime the IDE brings for computers without one.
+    pub bundled_path: Vec<&'static str>,
     /// Themes a plugin brings: an id and the text of a theme file (see [`crate::themes`]).
     pub themes: Vec<(&'static str, &'static str)>,
     pub icon_packs: Vec<IconPack>,

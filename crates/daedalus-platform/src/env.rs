@@ -13,6 +13,8 @@ pub struct Env {
     pub cache: PathBuf,
     /// What was installed with the IDE (language servers, models).
     pub bundled: PathBuf,
+    /// Folders installed with the IDE that come after the user's PATH.
+    pub tail: Vec<PathBuf>,
     pub home: PathBuf,
     path: Vec<PathBuf>,
 }
@@ -66,6 +68,7 @@ impl Env {
             data,
             cache,
             bundled: bundled.unwrap_or_default(),
+            tail: Vec::new(),
             home,
             path,
         }
@@ -115,16 +118,30 @@ impl Env {
         }
     }
 
-    /// The PATH programs are given: the user's, then the Node.js (node, npm, npx)
-    /// that comes with the IDE, so a computer without Node.js can still use it.
+    /// Puts folders that were installed with the IDE (relative to it) after the
+    /// user's PATH, as plugins ask: their programs serve a computer that lacks them.
+    pub fn add_bundled_path(&mut self, relative: &[&str]) {
+        for r in relative {
+            if let Some(d) = self.bundled(r).filter(|d| d.is_dir())
+                && !self.tail.contains(&d)
+            {
+                self.tail.push(d);
+            }
+        }
+    }
+
+    /// The PATH programs are given: the user's, then the folders that plugins brought
+    /// with the IDE.
     pub fn path_var(&self) -> std::ffi::OsString {
         std::env::join_paths(self.search_path()).unwrap_or_default()
     }
 
     fn search_path(&self) -> Vec<PathBuf> {
         let mut all = self.path.clone();
-        if let Some(node) = self.bundled("node").filter(|d| d.is_dir() && !all.contains(d)) {
-            all.push(node);
+        for d in &self.tail {
+            if !all.contains(d) {
+                all.push(d.clone());
+            }
         }
         all
     }

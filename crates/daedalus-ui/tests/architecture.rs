@@ -54,13 +54,75 @@ fn the_platform_knows_no_language() {
         "java",
         "kotlin",
         "golang",
+        "pnpm",
+        "yarn",
+        "bun",
+        "deno",
+        "vite",
+        "express",
+        "webpack",
+        "tsconfig",
+        "php",
+        "ruby",
     ];
+    // Names with dots or slashes, which the words above would split.
+    let files = ["package.json", "node.js", "tsconfig.json", "package-lock"];
     for c in ["daedalus-text", "daedalus-platform", "daedalus-ui"] {
         for (file, text) in code(c) {
             let text = text.to_lowercase();
             for word in text.split(|c: char| !c.is_alphanumeric() && c != '_') {
                 assert!(!names.contains(&word), "{} speaks of {word}", file.display());
             }
+            for f in files {
+                assert!(!text.contains(f), "{} speaks of {f}", file.display());
+            }
+        }
+    }
+}
+
+/// The core knows no edition: an edition chooses its plugins, never the other way.
+#[test]
+fn the_platform_knows_no_edition() {
+    for c in ["daedalus-text", "daedalus-platform", "daedalus-ui"] {
+        for (file, text) in code(c) {
+            let text = text.to_lowercase();
+            for e in ["daedalus_plugin", "daedalus web", "daedalus-web", "web1.0"] {
+                assert!(!text.contains(e), "{} speaks of {e}", file.display());
+            }
+        }
+    }
+}
+
+/// Icons for the files of a language come with the plugin of that language.
+#[test]
+fn the_platform_brings_no_language_icons() {
+    let mut icons = Vec::new();
+    sources_of(&crates().join("../assets"), &mut icons);
+    for p in icons {
+        let name = p.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+        for l in [
+            "java",
+            "kotlin",
+            "python",
+            "rust",
+            "golang",
+            "php",
+            "ruby",
+            "typescript",
+            "javascript",
+        ] {
+            assert!(!name.contains(l), "{} is a language's icon", p.display());
+        }
+    }
+}
+
+fn sources_of(dir: &Path, out: &mut Vec<PathBuf>) {
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            sources_of(&p, out);
+        } else {
+            out.push(p);
         }
     }
 }

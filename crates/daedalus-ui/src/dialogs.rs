@@ -844,6 +844,10 @@ impl NewProject {
         }
         let generator = self.command(ide);
         let starter = self.starter(ide);
+        let made = match self.start {
+            Start::Generator(i) => ide.registry.generators.get(i).map(|g| g.made),
+            _ => None,
+        };
         if matches!(self.start, Start::Generator(_)) {
             if !package_name_ok(name) {
                 return Err("The package is named after the project: use small letters, digits and - only.".into());
@@ -900,13 +904,13 @@ impl NewProject {
             ide.open(&root.join(s.open));
             // The packages, in the Terminal, where what goes wrong can be read.
             let launch = daedalus_platform::ext::Launch::new(program, &["install"]);
-            crate::run::generate(ide, "Install Packages", &launch, &root, false);
+            crate::run::generate(ide, "Install Packages", &launch, &root, None);
             return Ok(());
         }
         if let (Some((title, args)), Some(program)) = (generator, program) {
             let args: Vec<&str> = args.iter().map(String::as_str).collect();
             let launch = daedalus_platform::ext::Launch::new(program, &args);
-            crate::run::generate(ide, title, &launch, &root, self.git);
+            crate::run::generate(ide, title, &launch, &root, made.filter(|_| self.git));
         }
         Ok(())
     }

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/daedalus-text", "crates/daedalus-platform", "crates/daedalus-ui"]
+members = ["crates/daedalus-text", "crates/daedalus-platform", "crates/daedalus-ui", "editions/plain"]
 
 [workspace.package]
 version = "1.0.2"

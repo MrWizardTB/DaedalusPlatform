@@ -220,11 +220,13 @@ pub fn new_shell(ide: &mut Ide, dir: Option<PathBuf>) {
 
 /// Runs a generator in its own Terminal tab, in the project's new folder. The tab
 /// stays when it ends; then Git, if it was asked for and a project was made.
-pub fn generate(ide: &mut Ide, title: &str, launch: &Launch, dir: &Path, git: bool) {
+/// Runs a program in the Terminal, in `dir`. With `git_when`, Git starts in `dir` as
+/// soon as that file is there (the generator made the project).
+pub fn generate(ide: &mut Ide, title: &str, launch: &Launch, dir: &Path, git_when: Option<&'static str>) {
     let id = ide.runs.id();
     let mut c = Console::start(id, title, &ide.env, launch, dir, &ide.ctx);
     c.keep = true;
-    c.then_git = git.then(|| dir.to_path_buf());
+    c.then_git = git_when.map(|f| (dir.to_path_buf(), f));
     c.screen.print(&format!("\x1b[2m{}\x1b[0m\n", launch.text()));
     ide.runs.shells.push(c);
     ide.runs.shell = ide.runs.shells.len() - 1;
@@ -267,7 +269,7 @@ pub fn tick(ide: &mut Ide) {
         // Git as soon as the generator has made a project, not only when it ends: it may
         // go on to install and start a server that runs until it is stopped. Git only
         // adds its own folder, so the files still being written do not matter.
-        if c.then_git.as_ref().is_some_and(|d| d.join("package.json").exists()) {
+        if c.then_git.as_ref().is_some_and(|(d, f)| d.join(f).exists()) {
             made.extend(c.then_git.take());
         }
         if !c.tick() {
@@ -285,10 +287,10 @@ pub fn tick(ide: &mut Ide) {
         made.extend(c.then_git.take());
         true
     });
-    for dir in made {
+    for (dir, file) in made {
         // Only where it made a project: a generator that stopped at its first
         // question leaves the folder as it was.
-        if dir.join("package.json").exists() && !dir.join(".git").exists() {
+        if dir.join(file).exists() && !dir.join(".git").exists() {
             let env = ide.env.clone();
             daedalus_platform::git::run(&env, &dir, &["init", "-b", "main"]).ok();
         }

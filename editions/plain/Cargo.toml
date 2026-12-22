@@ -1,0 +1,15 @@
+[package]
+name = "daedalus-plain"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+description = "The Daedalus Platform alone, with no plugins: the proof that the core needs no edition"
+publish = false
+
+[dependencies]
+daedalus-ui.workspace = true
+egui.workspace = true
+
+[lints]
+workspace = true

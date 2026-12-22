@@ -42,7 +42,8 @@ pub struct Console {
     /// Stays in the Terminal when it ended, and says how: a generator's last words.
     pub keep: bool,
     /// A folder to make a Git repository in when it ends, if a project was made there.
-    pub then_git: Option<PathBuf>,
+    /// The folder to start Git in once the file named beside it is there.
+    pub then_git: Option<(PathBuf, &'static str)>,
 }
 
 /// Something in the output that can be opened.
