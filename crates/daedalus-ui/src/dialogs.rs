@@ -202,6 +202,101 @@ impl Dialog for Confirm {
     }
 }
 
+/// What two branches have that the other has not.
+type Lists = Result<[Vec<daedalus_platform::git::Commit>; 2], String>;
+
+pub struct Compare {
+    a: String,
+    b: String,
+    /// Filled by the job that reads them.
+    lists: std::sync::Arc<std::sync::Mutex<Option<Lists>>>,
+}
+
+impl Compare {
+    pub fn new(ide: &mut Ide, a: &str, b: &str) -> Self {
+        let lists = std::sync::Arc::new(std::sync::Mutex::new(None));
+        if let Some(root) = ide.git.as_ref().map(|g| g.root.clone()) {
+            let (x, y, put) = (a.to_string(), b.to_string(), lists.clone());
+            ide.jobs.run(
+                move || -> Lists {
+                    let one = daedalus_platform::git::only_in(&root, &x, &y, 200)?;
+                    let two = daedalus_platform::git::only_in(&root, &y, &x, 200)?;
+                    Ok([one, two])
+                },
+                move |_, r| {
+                    if let Ok(mut l) = put.lock() {
+                        *l = Some(r);
+                    }
+                },
+            );
+        }
+        Self {
+            a: a.into(),
+            b: b.into(),
+            lists,
+        }
+    }
+}
+
+impl Dialog for Compare {
+    fn show(&mut self, ui: &mut Ui, _ide: &mut Ide) -> bool {
+        let p = theme::p();
+        let title = format!("Compare {} with {}", self.a, self.b);
+        let mut close = false;
+        let lists = self.lists.lock().map(|l| l.clone()).unwrap_or(None);
+        let keep = modal(ui, "compare", 560.0, &title, |ui| {
+            match &lists {
+                None => {
+                    ui.label(RichText::new("Reading the commits…").color(p.dim));
+                }
+                Some(Err(e)) => error(ui, e),
+                Some(Ok(lists)) => {
+                    ScrollArea::vertical()
+                        .max_height(380.0)
+                        .min_scrolled_height(120.0)
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            for (list, (has, not)) in lists.iter().zip([(&self.a, &self.b), (&self.b, &self.a)]) {
+                                ui.add_space(6.0);
+                                name_label(ui, &format!("In {has}, not in {not}"));
+                                ui.add_space(4.0);
+                                if list.is_empty() {
+                                    ui.label(RichText::new("Nothing").color(p.faint));
+                                }
+                                for c in list {
+                                    ui.horizontal(|ui| {
+                                        ui.set_min_height(24.0);
+                                        ui.label(
+                                            RichText::new(&c.id[..7.min(c.id.len())])
+                                                .font(theme::mono(12.0))
+                                                .color(p.dim),
+                                        );
+                                        ui.add(egui::Label::new(RichText::new(&c.summary).color(p.text)).truncate());
+                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "{}, {}",
+                                                    c.author,
+                                                    daedalus_platform::git::ago(c.time)
+                                                ))
+                                                .color(p.faint),
+                                            );
+                                        });
+                                    });
+                                }
+                                ui.add_space(8.0);
+                            }
+                        });
+                }
+            }
+            buttons(ui, |ui| {
+                close = button(ui, "Close", Look::Plain).clicked() || entered(ui)
+            });
+        });
+        keep && !close
+    }
+}
+
 /// The saved versions of a file.
 pub struct History {
     path: PathBuf,

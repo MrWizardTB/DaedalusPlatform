@@ -254,6 +254,33 @@ pub fn log(root: &Path, max: usize) -> Vec<Commit> {
 }
 
 /// The files of a commit, with their text before and after.
+/// The commits of `from` that `to` does not have, newest first: what a merge of
+/// `from` into `to` would bring.
+pub fn only_in(root: &Path, from: &str, to: &str, max: usize) -> Result<Vec<Commit>, String> {
+    let read = || -> Result<Vec<Commit>, git2::Error> {
+        let repo = Repository::discover(root)?;
+        let mut walk = repo.revwalk()?;
+        walk.push(repo.revparse_single(from)?.peel_to_commit()?.id())?;
+        walk.hide(repo.revparse_single(to)?.peel_to_commit()?.id())?;
+        walk.set_sorting(git2::Sort::TOPOLOGICAL | git2::Sort::TIME)?;
+        let mut out = Vec::new();
+        for id in walk.flatten().take(max) {
+            let c = repo.find_commit(id)?;
+            out.push(Commit {
+                id: id.to_string(),
+                summary: c.summary().unwrap_or_default().to_string(),
+                message: c.message().unwrap_or_default().trim().to_string(),
+                author: c.author().name().unwrap_or_default().to_string(),
+                time: c.time().seconds(),
+                parents: c.parent_ids().map(|p| p.to_string()).collect(),
+                refs: Vec::new(),
+            });
+        }
+        Ok(out)
+    };
+    read().map_err(|e| e.message().to_string())
+}
+
 pub fn commit_files(root: &Path, id: &str) -> Vec<(FileChange, String, String)> {
     let read = || -> Result<Vec<(FileChange, String, String)>, git2::Error> {
         let repo = Repository::discover(root)?;
@@ -527,6 +554,28 @@ mod tests {
             run(&env, &d, a).expect("git");
         }
         (env, d)
+    }
+
+    #[test]
+    fn a_branch_knows_what_the_other_has_not() {
+        let (env, d) = repo("only-in");
+        let c = |m: &str| {
+            std::fs::write(d.join(m), m).expect("write");
+            run(&env, &d, &["add", m]).expect("add");
+            run(&env, &d, &["commit", "-q", "-m", m]).expect("commit");
+        };
+        c("one");
+        run(&env, &d, &["switch", "-q", "-c", "next"]).expect("branch");
+        c("two");
+        c("three");
+        let new: Vec<_> = only_in(&d, "next", "main", 10)
+            .expect("walk")
+            .into_iter()
+            .map(|c| c.summary)
+            .collect();
+        assert_eq!(new, ["three", "two"]);
+        assert!(only_in(&d, "main", "next", 10).expect("walk").is_empty());
+        assert!(only_in(&d, "nowhere", "main", 10).is_err());
     }
 
     #[test]

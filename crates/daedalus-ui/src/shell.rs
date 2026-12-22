@@ -494,18 +494,12 @@ fn git_menu(ui: &mut Ui, ide: &mut Ide) {
         .min_scrolled_height(360.0)
         .show(ui, |ui| {
             for remote in [false, true] {
-                // What is here already need not be listed twice.
+                // As in WebStorm, the server's branches are listed even when they are here too:
+                // each has its own menu (Compare, Delete on the server…).
                 let list: Vec<_> = g
                     .branches
                     .iter()
                     .filter(|b| b.1 == remote && fits(&b.0))
-                    .filter(|b| {
-                        !remote
-                            || !g
-                                .branches
-                                .iter()
-                                .any(|o| !o.1 && b.0.split_once('/').is_some_and(|x| x.1 == o.0))
-                    })
                     .take(60)
                     .collect();
                 if list.is_empty() {
@@ -517,17 +511,148 @@ fn git_menu(ui: &mut Ui, ide: &mut Ide) {
                     let here = *name == g.branch;
                     // The branch in use is marked, not greyed out: it is the one thing to find here.
                     let hint = if here { "current" } else { "" };
-                    if widgets::menu_item(ui, if here { "check" } else { "branch" }, name, hint, true).clicked()
-                        && !here
-                    {
-                        let short = name.split_once('/').map_or(name.as_str(), |x| x.1);
-                        let to = if remote { short } else { name };
-                        ide.git_run(&["switch", to], &format!("Now on {to}"));
-                        ui.close();
+                    let r = widgets::menu_item(ui, if here { "check" } else { "branch" }, name, hint, true);
+                    if !here {
+                        icons::mono(
+                            ui.painter(),
+                            "chevron-right",
+                            pos2(r.rect.right() - 14.0, r.rect.center().y),
+                            12.0,
+                            theme::p().dim,
+                        );
                     }
+                    // As in WebStorm: each branch has its own menu, opened by pointing or clicking.
+                    egui::containers::menu::SubMenu::default().show(ui, &r, |ui| {
+                        ui.set_max_width(330.0);
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        branch_menu(ui, ide, &g, name, remote);
+                    });
                 }
             }
         });
+}
+
+/// What can be done with one branch, from the branch popup.
+fn branch_menu(ui: &mut Ui, ide: &mut Ide, g: &daedalus_platform::git::RepoState, name: &str, remote: bool) {
+    let here = name == g.branch;
+    let cur = g.branch.clone();
+    let (server, short) = name.split_once('/').filter(|_| remote).unwrap_or(("", name));
+    let item = |ui: &mut Ui, icon: &str, text: &str| widgets::menu_item(ui, icon, text, "", true).clicked();
+    let mut chose = false;
+    if !here && item(ui, "", "Checkout") {
+        // A branch of the server is checked out as a local one that follows it.
+        ide.git_run(&["switch", short], &format!("Now on {short}"));
+        chose = true;
+    }
+    if item(ui, "add", &format!("New Branch from '{name}'…")) {
+        let from = name.to_string();
+        ide.dialogs.push(Box::new(crate::dialogs::Ask::new(
+            "New Branch",
+            &format!("Name of the new branch, from {from}"),
+            "",
+            "Create",
+            move |i, new| i.git_run(&["switch", "-c", new, &from], &format!("Now on {new}")),
+        )));
+        chose = true;
+    }
+    if !here {
+        widgets::menu_line(ui);
+        if item(ui, "diff", &format!("Compare with '{cur}'")) {
+            let compare = crate::dialogs::Compare::new(ide, name, &cur);
+            ide.dialogs.push(Box::new(compare));
+            chose = true;
+        }
+        if g.has_commits && item(ui, "", &format!("Merge '{name}' into '{cur}'")) {
+            ide.git_run(&["merge", "--no-edit", name], &format!("{name} is merged into {cur}"));
+            chose = true;
+        }
+        if g.has_commits && item(ui, "", &format!("Rebase '{cur}' onto '{name}'")) {
+            ide.git_run(&["rebase", name], &format!("{cur} is rebased onto {name}"));
+            chose = true;
+        }
+    }
+    widgets::menu_line(ui);
+    if !remote {
+        // Push goes to the server the other branches came from.
+        let to = g
+            .branches
+            .iter()
+            .find_map(|(b, r)| r.then(|| b.split_once('/').map(|x| x.0)).flatten());
+        if let Some(to) = to
+            && item(ui, "", "Push")
+        {
+            ide.git_run(&["push", "-u", to, name], &format!("{name} is pushed to {to}"));
+            chose = true;
+        }
+        if item(ui, "rename", "Rename…") {
+            let old = name.to_string();
+            ide.dialogs.push(Box::new(crate::dialogs::Ask::new(
+                "Rename Branch",
+                &format!("New name of {old}"),
+                &old.clone(),
+                "Rename",
+                move |i, new| i.git_run(&["branch", "-m", &old, new], &format!("{old} is now {new}")),
+            )));
+            chose = true;
+        }
+    }
+    if !here && item(ui, "delete", "Delete") {
+        delete_branch(ide, name, remote, server, short);
+        chose = true;
+    }
+    if chose {
+        ui.close();
+    }
+}
+
+/// Deletes a branch after asking; a local one not merged yet is asked about once more.
+fn delete_branch(ide: &mut Ide, name: &str, remote: bool, server: &str, short: &str) {
+    let (name, server, short) = (name.to_string(), server.to_string(), short.to_string());
+    let text = if remote {
+        format!("{short} will be deleted on {server}, for everyone who uses it.")
+    } else {
+        format!("The branch {name} will be deleted here. Its commits stay if another branch has them.")
+    };
+    ide.dialogs.push(Box::new(crate::dialogs::Confirm {
+        title: format!("Delete {name}?"),
+        text,
+        button: "Delete".into(),
+        danger: true,
+        then: Box::new(move |ide| {
+            if remote {
+                ide.git_run(&["push", &server, "--delete", &short], &format!("{name} is deleted"));
+                return;
+            }
+            let Some(root) = ide.git.as_ref().map(|g| g.root.clone()) else { return };
+            let (env, b, name) = (ide.env.clone(), name.clone(), name.clone());
+            ide.jobs.run(
+                move || daedalus_platform::git::run(&env, &root, &["branch", "-d", &b]),
+                move |ide, r| {
+                    match r {
+                        Ok(_) => ide.note(Tone::Good, &format!("{name} is deleted"), ""),
+                        // As in WebStorm: commits only on this branch are not lost without asking.
+                        Err(e) if e.contains("not fully merged") => {
+                            let n = name.clone();
+                            ide.dialogs.push(Box::new(crate::dialogs::Confirm {
+                                title: format!("{name} is not merged"),
+                                text: format!(
+                                    "{name} has commits that no other branch has. Deleting it loses them, unless you know their ids."
+                                ),
+                                button: "Delete Anyway".into(),
+                                danger: true,
+                                then: Box::new(move |ide| {
+                                    ide.git_run(&["branch", "-D", &n], &format!("{n} is deleted"));
+                                }),
+                            }));
+                        }
+                        Err(e) => ide.note(Tone::Error, "Git could not do that", &e),
+                    }
+                    ide.reload_changed();
+                    ide.files_changed();
+                },
+            );
+        }),
+    }));
 }
 
 fn runs_menu(ui: &mut Ui, ide: &mut Ide) {
