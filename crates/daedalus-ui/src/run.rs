@@ -264,6 +264,12 @@ pub fn tick(ide: &mut Ide) {
     let before = ide.runs.shells.len();
     let mut made = Vec::new();
     ide.runs.shells.retain_mut(|c| {
+        // Git as soon as the generator has made a project, not only when it ends: it may
+        // go on to install and start a server that runs until it is stopped. Git only
+        // adds its own folder, so the files still being written do not matter.
+        if c.then_git.as_ref().is_some_and(|d| d.join("package.json").exists()) {
+            made.extend(c.then_git.take());
+        }
         if !c.tick() {
             return true;
         }
