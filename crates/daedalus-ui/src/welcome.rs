@@ -83,7 +83,22 @@ pub fn show(ui: &mut Ui, ide: &mut Ide, screen: Rect) {
         let id = egui::Id::unique("welcome project search");
         let mut words: String = ui.data_mut(|d| d.get_temp(id).unwrap_or_default());
         ui.horizontal(|ui| {
-            widgets::field(ui, id.with("field"), &mut words, "Search projects", 260.0);
+            // The field takes what the buttons leave, at most 260 points.
+            let labels = ["New Project", "Open", "Clone Repository"];
+            let buttons: f32 = labels
+                .iter()
+                .map(|l| {
+                    let w = ui
+                        .painter()
+                        .layout_no_wrap((*l).into(), theme::ui(13.0), p.text)
+                        .size()
+                        .x;
+                    (w + 28.0).max(72.0) + ui.spacing().item_spacing.x
+                })
+                .sum();
+            let width = (ui.available_width() - buttons - 16.0).clamp(120.0, 260.0);
+            let hint = if width < 170.0 { "Search" } else { "Search projects" };
+            widgets::field(ui, id.with("field"), &mut words, hint, width);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if widgets::button(ui, "New Project", widgets::Look::Main).clicked() {
                     ide.run_action("new-project");
@@ -115,10 +130,10 @@ pub fn show(ui: &mut Ui, ide: &mut Ide, screen: Rect) {
                 let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
                 let there = path.is_dir();
                 let (r, resp) = widgets::row(ui, 52.0, false, &name);
-                shell::badge(
+                shell::project_badge(
                     ui.painter(),
                     Rect::from_min_size(pos2(r.left() + 18.0, r.center().y - 15.0), vec2(30.0, 30.0)),
-                    &name,
+                    &path,
                 );
                 let x = r.left() + 62.0;
                 let c = if there { p.text } else { p.faint };
@@ -143,23 +158,91 @@ pub fn show(ui: &mut Ui, ide: &mut Ide, screen: Rect) {
                     p.dim,
                     r.width() - 120.0,
                 );
-                let close = Rect::from_center_size(pos2(r.right() - 26.0, r.center().y), vec2(26.0, 26.0));
-                let forget = ui.interact(close, resp.id.with("forget"), Sense::click());
-                if resp.hovered() || forget.hovered() {
-                    if forget.hovered() {
-                        ui.painter().rect_filled(close, 6.0, p.pressed);
+                // As in WebStorm: a menu behind the dots, and the same on a right click.
+                let dots = Rect::from_center_size(pos2(r.right() - 26.0, r.center().y), vec2(26.0, 26.0));
+                let more = ui.interact(dots, resp.id.with("more"), Sense::click());
+                let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&more));
+                if resp.hovered() || more.hovered() || open {
+                    if more.hovered() || open {
+                        ui.painter().rect_filled(dots, 6.0, p.pressed);
                     }
-                    icons::mono(ui.painter(), "close", close.center(), 14.0, p.dim);
+                    icons::mono(ui.painter(), "more", dots.center(), 16.0, p.dim);
                 }
-                if forget.on_hover_text("Remove from this list").clicked() {
-                    ide.memory.recent.retain(|q| *q != path);
-                    ide.remember();
-                } else if resp.clicked() {
+                let more = more.on_hover_text("More");
+                widgets::menu_of(&more, |ui| project_menu(ui, ide, &path, there));
+                resp.context_menu(|ui| project_menu(ui, ide, &path, there));
+                if resp.clicked() && !more.clicked() {
                     ide.open_project(&path);
                 }
             }
         });
     });
+}
+
+/// What can be done with a project of the list.
+fn project_menu(ui: &mut Ui, ide: &mut Ide, path: &std::path::Path, there: bool) {
+    let has_logo = shell::logo_path(path).is_file();
+    if widgets::menu_item(ui, "image", "Change Project Logo…", "", there).clicked() {
+        let folder = path.to_path_buf();
+        let chooser = crate::dialogs::Folder::file("Choose a Project Logo", "Use", path, ".svg", move |ide, file| {
+            set_logo(ide, &folder, std::path::Path::new(file));
+        });
+        ide.dialogs.push(Box::new(chooser));
+        ui.close();
+    }
+    if has_logo && widgets::menu_item(ui, "delete", "Remove Project Logo", "", true).clicked() {
+        if let Err(e) = std::fs::remove_file(shell::logo_path(path)) {
+            ide.note(crate::ide::Tone::Error, "The logo was not removed", &e.to_string());
+        }
+        ui.close();
+    }
+    ui.separator();
+    if widgets::menu_item(ui, "folder-open", "Show in Files", "", there).clicked() {
+        if let Err(e) = daedalus_platform::process::open_with_system(path) {
+            ide.note(crate::ide::Tone::Error, "The folder was not opened", &e);
+        }
+        ui.close();
+    }
+    if widgets::menu_item(ui, "copy", "Copy Path", "", true).clicked() {
+        ui.copy_text(path.to_string_lossy().into_owned());
+        ui.close();
+    }
+    ui.separator();
+    if widgets::menu_item(ui, "close", "Remove from Recent Projects", "", true).clicked() {
+        ide.memory.recent.retain(|q| q != path);
+        ide.remember();
+        ui.close();
+    }
+}
+
+/// Copies an SVG file into the project as its logo, once it is sure it can be drawn.
+pub fn set_logo(ide: &mut Ide, project: &std::path::Path, file: &std::path::Path) {
+    let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let checked = std::fs::read_to_string(file)
+        .map_err(|e| e.to_string())
+        .and_then(|text| crate::svgview::draw(&text, [64, 64]).map(|_| text));
+    let to = shell::logo_path(project);
+    let written = checked.and_then(|text| {
+        let dir = to.parent().unwrap_or(project);
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        daedalus_platform::project::write_file(&to, &text)
+    });
+    match written {
+        Ok(()) => {
+            let project_name = project.file_name().unwrap_or_default().to_string_lossy();
+            let inside = format!("{}/icon.svg", daedalus_platform::project::SETTINGS_DIR);
+            ide.note(
+                crate::ide::Tone::Info,
+                "The project has a logo",
+                &format!("{name} is the logo of {project_name}, kept in the project as {inside}."),
+            );
+        }
+        Err(e) => ide.note(
+            crate::ide::Tone::Error,
+            "The logo was not used",
+            &format!("{name}: {e}"),
+        ),
+    }
 }
 
 fn first(ui: &mut Ui, ide: &mut Ide, main: Rect) {

@@ -125,6 +125,41 @@ fn zen(ui: &mut Ui, ide: &mut Ide, screen: Rect) {
 }
 
 /// Letters on a colour that always is the same for the same name.
+/// Where a project keeps its own logo: an SVG file in its settings folder, which goes
+/// with the code.
+pub fn logo_path(folder: &std::path::Path) -> std::path::PathBuf {
+    folder.join(project::SETTINGS_DIR).join("icon.svg")
+}
+
+/// A project's logo if it has one that can be drawn, else the coloured letters.
+pub fn project_badge(p: &Painter, rect: Rect, folder: &std::path::Path) {
+    let file = logo_path(folder);
+    let changed = std::fs::metadata(&file).and_then(|m| m.modified()).ok();
+    if let Some(at) = changed {
+        let px = (rect.width() * p.ctx().pixels_per_point()).round() as u32;
+        let id = egui::Id::unique(("project logo", &file, at, px));
+        let texture = p.ctx().data(|d| d.get_temp::<Option<egui::TextureHandle>>(id));
+        let texture = texture.unwrap_or_else(|| {
+            let made = std::fs::read(&file)
+                .ok()
+                .and_then(|b| crate::icons::rasterize(&b, (px, px), false))
+                .map(|i| {
+                    p.ctx()
+                        .load_texture(file.to_string_lossy(), i, egui::TextureOptions::LINEAR)
+                });
+            p.ctx().data_mut(|d| d.insert_temp(id, made.clone()));
+            made
+        });
+        if let Some(t) = texture {
+            let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+            p.image(t.id(), rect, uv, Color32::WHITE);
+            return;
+        }
+    }
+    let name = folder.file_name().unwrap_or_default().to_string_lossy();
+    badge(p, rect, &name);
+}
+
 pub fn badge(p: &Painter, rect: Rect, name: &str) {
     const COLORS: [u32; 7] = [0xd9774b, 0x5b7bff, 0x3f9b6c, 0xb0619a, 0xb08a2e, 0x3a93a8, 0xc2575c];
     let n = name
@@ -195,8 +230,8 @@ fn toolbar(ui: &mut Ui, ide: &mut Ide, bar: Rect) {
             let r = widgets::icon_button_sized(ui, "menu", "Main menu", false, 30.0, Some(p.dim));
             widgets::menu_of(&r, |ui| main_menu(ui, ide));
             let Some(project) = ide.project.clone() else { return };
-            let name = project.name.clone();
-            let r = drop_button(ui, |p, r| badge(p, r, &name), &project.name, true, 200.0);
+            let root = project.root.clone();
+            let r = drop_button(ui, |p, r| project_badge(p, r, &root), &project.name, true, 200.0);
             widgets::menu_of(&r, |ui| projects_menu(ui, ide));
             if let Some(g) = &ide.git {
                 let mut label = g.branch.clone();
@@ -391,10 +426,10 @@ fn projects_menu(ui: &mut Ui, ide: &mut Ide) {
         if resp.hovered() {
             ui.painter().rect_filled(r, 5.0, p.selected);
         }
-        badge(
+        project_badge(
             ui.painter(),
             Rect::from_center_size(pos2(r.left() + 20.0, r.center().y), vec2(24.0, 24.0)),
-            &name,
+            &path,
         );
         ui.painter().text(
             pos2(r.left() + 42.0, r.center().y - 8.0),
@@ -965,7 +1000,11 @@ fn show_tab(ui: &mut Ui, ide: &mut Ide, at: usize, body: Rect) {
             // The code in the colour scheme's colours, which may not be the theme's.
             let _code = theme::on(theme::Surface::Editor);
             theme::restyle(ui);
-            editor::show(ui, e, ide, body);
+            if crate::svgview::is_svg(&e.path) {
+                crate::svgview::show(ui, e, ide, body);
+            } else {
+                editor::show(ui, e, ide, body);
+            }
             let now = (text_id, e.buffer.version());
             if ide.edit_seen.is_some_and(|(t, v)| t == text_id && v != now.1) {
                 ide.last_edit = Some((e.path.clone(), e.carets.primary().head));

@@ -708,6 +708,9 @@ pub struct NewProject {
     git: bool,
     first: bool,
     error: String,
+    /// For a template: one sentence about the project, and who makes it.
+    description: String,
+    author: String,
 }
 
 /// May a package be called this? Generators name the project after its folder.
@@ -757,6 +760,8 @@ impl NewProject {
             git: true,
             first: true,
             error: String::new(),
+            description: String::new(),
+            author: daedalus_platform::git::identity(&ide.env, None).name,
         }
     }
 
@@ -800,7 +805,8 @@ impl NewProject {
             _ => None,
         };
         if let Some(t) = &template {
-            for (path, text) in (t.files)(name) {
+            let info = daedalus_platform::ext::ProjectInfo::new(name, &self.description, &self.author);
+            for (path, text) in (t.files)(&info) {
                 let to = root.join(path);
                 if let Some(d) = to.parent() {
                     std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
@@ -953,6 +959,18 @@ impl Dialog for NewProject {
                             .color(p.faint)
                             .font(theme::ui(12.0)),
                     );
+                    if matches!(self.start, Start::Template(_)) {
+                        name_label(ui, "Description");
+                        field(
+                            ui,
+                            Id::unique("project about"),
+                            &mut self.description,
+                            "One sentence about it",
+                            page,
+                        );
+                        name_label(ui, "Author");
+                        field(ui, Id::unique("project author"), &mut self.author, "Your name", page);
+                    }
                     self.managers(ui, ide);
                     check(ui, &mut self.git, "Create Git repository");
                     ui.add_space(6.0);

@@ -28,6 +28,7 @@ pub mod run;
 mod setup;
 mod shell;
 mod splash;
+pub mod svgview;
 pub mod theme;
 mod welcome;
 pub mod widgets;
