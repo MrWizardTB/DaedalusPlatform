@@ -108,7 +108,8 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, ide: &mut Ide, rect: Rect) {
 
 fn text_area(ui: &mut Ui, ed: &mut Editor, ide: &mut Ide, body: Rect) {
     let p = theme::p();
-    let id = Id::unique(("editor", &ed.path));
+    // Two views of one file, in the two panes of a split, are told apart by `view`.
+    let id = Id::unique(("editor", &ed.path, ed.view));
     let size = ide.settings.font_size;
     let font = theme::mono(size);
     let digits = ed.buffer.len_lines().to_string().len().max(3) as f32;
@@ -251,7 +252,7 @@ fn text_area(ui: &mut Ui, ed: &mut Editor, ide: &mut Ide, body: Rect) {
     let full = |y: f32| Rect::from_min_size(pos2(body.left(), y), vec2(body.width(), m.row));
     let stopped = ide.debug.line_in(&ed.path);
     // The problem counts sit on the first line; it keeps its ground under them.
-    let counts_at: Option<Rect> = ui.data(|d| d.get_temp(Id::unique("problem counts")));
+    let counts_at: Option<Rect> = ui.data(|d| d.get_temp(Id::unique(("problem counts", &ed.path, ed.view))));
     let mut under = None;
     let row_y = body.top() + 14.0;
     for (l, line) in &rows {
@@ -443,7 +444,7 @@ fn text_area(ui: &mut Ui, ed: &mut Editor, ide: &mut Ide, body: Rect) {
 
     // Over the letters of a long line, under the scroll bar; the plugins' corner buttons
     // sit on the same row, left of the counts.
-    let corner_at: Option<Rect> = ui.data(|d| d.get_temp(Id::unique("corner buttons")));
+    let corner_at: Option<Rect> = ui.data(|d| d.get_temp(Id::unique(("corner buttons", &ed.path, ed.view))));
     let covered = [counts_at, corner_at]
         .into_iter()
         .flatten()
@@ -1352,7 +1353,7 @@ fn scroll_bars(
 /// The buttons of plugins at the top right, while the mouse is near: as in WebStorm,
 /// on the row of the problem counts and left of them, on the line's own ground.
 fn corner(ui: &mut Ui, ed: &Editor, ide: &mut Ide, body: Rect, bar: Rect) {
-    let at = Id::unique("corner buttons");
+    let at = Id::unique(("corner buttons", &ed.path, ed.view));
     let near = Rect::from_min_max(
         pos2(body.right() - 320.0, body.top()),
         pos2(body.right(), body.top() + 90.0),
@@ -1368,7 +1369,7 @@ fn corner(ui: &mut Ui, ed: &Editor, ide: &mut Ide, body: Rect, bar: Rect) {
         ui.data_mut(|d| d.remove::<Rect>(at));
         return;
     }
-    let counts: Option<Rect> = ui.data(|d| d.get_temp(Id::unique("problem counts")));
+    let counts: Option<Rect> = ui.data(|d| d.get_temp(Id::unique(("problem counts", &ed.path, ed.view))));
     let mut right = counts.map_or(bar.left() - 8.0, |c| c.left() - 2.0);
     let mut all: Option<Rect> = None;
     for c in shown {

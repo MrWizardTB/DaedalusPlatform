@@ -115,6 +115,65 @@ pub struct Editor {
     pub wrap: Option<bool>,
     /// Where the lines are on screen; made again when text, folds or width change.
     rows: Option<Arc<wrap::Rows>>,
+    /// Which view of the file this is: 0, or the tab of a second view in a split.
+    pub view: u64,
+}
+
+/// What one view of a file has of its own when the file is shown in both panes of
+/// a split: the carets, where it is scrolled to, and what is open over the text.
+/// The text, folds and problems are the file's, shared by both.
+#[derive(Default)]
+pub struct View {
+    id: u64,
+    carets: Carets,
+    scroll: Vec2,
+    scroll_to: Option<Vec2>,
+    reveal: bool,
+    visible: Range<usize>,
+    rows: Option<Arc<wrap::Rows>>,
+    hover: Hover,
+    completing: Option<Completing>,
+    signature: Option<Signature>,
+    fixes: Option<Vec<(String, serde_json::Value)>>,
+    grown: Vec<Caret>,
+    wrap: Option<bool>,
+    find: Find,
+}
+
+impl View {
+    /// A second view of `ed`, at the same place, known by `id`.
+    pub fn of(ed: &Editor, id: u64) -> Self {
+        Self {
+            id,
+            carets: ed.carets.clone(),
+            scroll: ed.scroll,
+            wrap: ed.wrap,
+            ..Self::default()
+        }
+    }
+}
+
+impl Editor {
+    /// Puts `v` in place of this editor's own view, and its own into `v`. The
+    /// text may have changed while the view was away: its carets are kept in it.
+    pub fn swap_view(&mut self, v: &mut View) {
+        use std::mem::swap;
+        swap(&mut self.view, &mut v.id);
+        swap(&mut self.carets, &mut v.carets);
+        swap(&mut self.scroll, &mut v.scroll);
+        swap(&mut self.scroll_to, &mut v.scroll_to);
+        swap(&mut self.reveal, &mut v.reveal);
+        swap(&mut self.visible, &mut v.visible);
+        swap(&mut self.rows, &mut v.rows);
+        swap(&mut self.hover, &mut v.hover);
+        swap(&mut self.completing, &mut v.completing);
+        swap(&mut self.signature, &mut v.signature);
+        swap(&mut self.fixes, &mut v.fixes);
+        swap(&mut self.grown, &mut v.grown);
+        swap(&mut self.wrap, &mut v.wrap);
+        swap(&mut self.find, &mut v.find);
+        self.carets.clamp(self.buffer.rope().len_chars());
+    }
 }
 
 /// Where a line is after `by` lines came or went at `from`.
@@ -211,6 +270,7 @@ impl Editor {
             visible: 0..0,
             wrap: None,
             rows: None,
+            view: 0,
         }
     }
 

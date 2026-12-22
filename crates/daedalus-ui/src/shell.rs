@@ -854,6 +854,43 @@ fn editors(ui: &mut Ui, ide: &mut Ide, rect: Rect) {
         nothing_open(ui, ide, rect);
         return;
     }
+    ide.settle_views();
+    let Some(split) = &ide.split else {
+        pane(ui, ide, rect, 0);
+        return;
+    };
+    // Two panes, with a line between them that moves.
+    let (down, share) = (split.down, split.share);
+    let whole = if down { rect.height() } else { rect.width() };
+    let mut first = (whole * share).round();
+    let (a, line, b) = if down {
+        let y = rect.top() + first;
+        (
+            Rect::from_min_max(rect.min, pos2(rect.right(), y - 0.5)),
+            Rect::from_min_max(pos2(rect.left(), y - 0.5), pos2(rect.right(), y + 0.5)),
+            Rect::from_min_max(pos2(rect.left(), y + 0.5), rect.max),
+        )
+    } else {
+        let x = rect.left() + first;
+        (
+            Rect::from_min_max(rect.min, pos2(x - 0.5, rect.bottom())),
+            Rect::from_min_max(pos2(x - 0.5, rect.top()), pos2(x + 0.5, rect.bottom())),
+            Rect::from_min_max(pos2(x + 0.5, rect.top()), rect.max),
+        )
+    };
+    widgets::area(ui, "pane 0", a, |ui| pane(ui, ide, a, 0));
+    widgets::area(ui, "pane 1", b, |ui| pane(ui, ide, b, 1));
+    ui.painter().rect_filled(line, 0.0, p.line);
+    let most = (whole - 160.0).max(160.0);
+    widgets::splitter(ui, "split", line, !down, true, &mut first, 160.0..=most);
+    if let Some(s) = &mut ide.split {
+        s.share = first / whole.max(1.0);
+    }
+}
+
+/// One pane of the editor area: its tabs and the tab shown in it.
+fn pane(ui: &mut Ui, ide: &mut Ide, rect: Rect, pane: u8) {
+    let p = theme::p();
     let head = Rect::from_min_size(rect.min, vec2(rect.width(), if ide.zen { 0.0 } else { HEAD }));
     if !ide.zen {
         ui.painter().rect_filled(head, 0.0, p.editor);
@@ -862,7 +899,7 @@ fn editors(ui: &mut Ui, ide: &mut Ide, rect: Rect) {
             head.bottom() - 0.5,
             Stroke::new(1.0, if p.dark { p.panel } else { p.line }),
         );
-        widgets::area(ui, "tabs", head, |ui| tabs(ui, ide, head));
+        widgets::area(ui, "tabs", head, |ui| tabs(ui, ide, head, pane));
     }
     let mut body = Rect::from_min_max(head.left_bottom(), rect.max);
     if !ide.trusted {
@@ -883,18 +920,54 @@ fn editors(ui: &mut Ui, ide: &mut Ide, rect: Rect) {
         nothing_open(ui, ide, rect);
         return;
     }
-    let at = ide.active.min(ide.tabs.len() - 1);
-    ide.active = at;
+    if ide.split.is_none() {
+        ide.active = ide.active.min(ide.tabs.len() - 1);
+    }
+    ide.settle_views();
+    let Some(at) = ide.shown_in(pane) else { return };
+    // A click in the pane without the focus gives it the focus.
+    let focused = ide.focused_pane() == pane;
+    if !focused && ui.rect_contains_pointer(body) && ui.input(|i| i.pointer.any_pressed()) {
+        ide.active = at;
+        ide.settle_views();
+    }
+    let focused = ide.focused_pane() == pane;
+    let asked = ide.focus_editor;
+    ide.focus_editor = asked && focused;
+    show_tab(ui, ide, at, body);
+    if !focused {
+        ide.focus_editor = asked;
+    }
+}
+
+/// Draws the tab at `at`. The view of a file shown in both panes that the editor
+/// does not hold just now is put in it while it is drawn.
+fn show_tab(ui: &mut Ui, ide: &mut Ide, at: usize, body: Rect) {
     let id = ide.tabs[at].id;
-    let mut content = std::mem::replace(&mut ide.tabs[at].content, Content::Away);
+    let text = ide.text_of(at);
+    let text_id = ide.tabs[text].id;
+    // Where the view to draw is: the tab of a second view at `m`, if it is not in the editor.
+    let wait = ide.tabs.iter().position(|t| match &t.content {
+        Content::Mirror(m) if m.of == text_id => (t.id == id) != m.swapped,
+        _ => false,
+    });
+    let wait_id = wait.map(|m| ide.tabs[m].id);
+    let mut content = std::mem::replace(&mut ide.tabs[text].content, Content::Away);
+    let mut mirror = wait.map(|m| std::mem::replace(&mut ide.tabs[m].content, Content::Away));
+    let swap = |content: &mut Content, mirror: &mut Option<Content>| {
+        if let (Content::Editor(e), Some(Content::Mirror(m))) = (content, mirror) {
+            e.swap_view(&mut m.view);
+        }
+    };
+    swap(&mut content, &mut mirror);
     widgets::area(ui, ("tab", id), body, |ui| match &mut content {
         Content::Editor(e) => {
             // The code in the colour scheme's colours, which may not be the theme's.
             let _code = theme::on(theme::Surface::Editor);
             theme::restyle(ui);
             editor::show(ui, e, ide, body);
-            let now = (id, e.buffer.version());
-            if ide.edit_seen.is_some_and(|(t, v)| t == id && v != now.1) {
+            let now = (text_id, e.buffer.version());
+            if ide.edit_seen.is_some_and(|(t, v)| t == text_id && v != now.1) {
                 ide.last_edit = Some((e.path.clone(), e.carets.primary().head));
             }
             ide.edit_seen = Some(now);
@@ -906,19 +979,27 @@ fn editors(ui: &mut Ui, ide: &mut Ide, rect: Rect) {
         }
         Content::Picture(p) => p.show(ui, body),
         Content::Message(m) => widgets::empty(ui, m, ""),
-        Content::Away => {}
+        Content::Mirror(_) | Content::Away => {}
     });
-    if let Some(t) = ide.tabs.iter_mut().find(|t| t.id == id) {
+    swap(&mut content, &mut mirror);
+    // The tabs may have moved while it was drawn: they are found by id.
+    if let (Some(m), Some(i)) = (mirror, wait_id)
+        && let Some(t) = ide.tabs.iter_mut().find(|t| t.id == i)
+    {
+        t.content = m;
+    }
+    if let Some(t) = ide.tabs.iter_mut().find(|t| t.id == text_id) {
         t.content = content;
     }
 }
 
-fn tabs(ui: &mut Ui, ide: &mut Ide, head: Rect) {
+fn tabs(ui: &mut Ui, ide: &mut Ide, head: Rect, pane: u8) {
     let p = theme::p();
     let mut close = None;
     let mut choose = None;
     let mut swap = None;
     let mut pin = None;
+    let mut split_do = None;
     let room = Rect::from_min_max(head.min, pos2(head.right() - 104.0, head.bottom()));
     widgets::area(ui, "row", room, |ui| {
         egui::ScrollArea::horizontal()
@@ -931,24 +1012,31 @@ fn tabs(ui: &mut Ui, ide: &mut Ide, head: Rect) {
                         .tabs
                         .iter()
                         .map(|t| {
-                            let twice = ide.tabs.iter().filter(|o| o.title == t.title).count() > 1;
+                            // A second view of the same file is not another file.
+                            let twice = ide.tabs.iter().any(|o| o.title == t.title && o.path != t.path);
                             match t.path.as_deref().and_then(Path::parent).and_then(Path::file_name) {
                                 Some(d) if twice => format!("{}/{}", d.to_string_lossy(), t.title),
                                 _ => t.title.clone(),
                             }
                         })
                         .collect();
+                    let shown = ide.shown_in(pane);
+                    let focused = ide.split.is_none() || ide.focused_pane() == pane;
                     for (i, title) in titles.iter().enumerate() {
-                        let on = i == ide.active;
                         let t = &ide.tabs[i];
+                        if t.pane != pane {
+                            continue;
+                        }
+                        let on = Some(i) == shown;
                         let g = ui.painter().layout_no_wrap(title.clone(), theme::ui(13.5), p.text);
                         let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + 64.0, HEAD), Sense::click_and_drag());
                         if resp.hovered() && !on {
                             ui.painter().rect_filled(r, 0.0, p.hover);
                         }
                         if on {
-                            ui.painter()
-                                .hline(r.x_range(), r.bottom() - 1.5, Stroke::new(3.0, p.accent));
+                            // In the pane without the focus, the tab shown is marked in grey.
+                            let ink = if focused { p.accent } else { p.dim };
+                            ui.painter().hline(r.x_range(), r.bottom() - 1.5, Stroke::new(3.0, ink));
                         }
                         let c = pos2(r.left() + 20.0, r.center().y);
                         match &t.content {
@@ -963,7 +1051,8 @@ fn tabs(ui: &mut Ui, ide: &mut Ide, head: Rect) {
                         );
                         let x = Rect::from_center_size(pos2(r.right() - 17.0, r.center().y + 0.5), vec2(18.0, 18.0));
                         let c = ui.interact(x, resp.id.with("close"), Sense::click());
-                        let dirty = matches!(&t.content, Content::Editor(e) if e.buffer.is_dirty());
+                        let dirty =
+                            matches!(&ide.tabs[ide.text_of(i)].content, Content::Editor(e) if e.buffer.is_dirty());
                         if c.hovered() {
                             ui.painter().rect_filled(x, 4.0, p.pressed);
                         }
@@ -983,12 +1072,19 @@ fn tabs(ui: &mut Ui, ide: &mut Ide, head: Rect) {
                         if resp.dragged()
                             && let Some(q) = resp.interact_pointer_pos()
                         {
-                            // Tabs move only among their own kind: pinned or not.
+                            // Tabs move only among their own kind, pinned or not, in their pane.
+                            let near = |o: usize| ide.tabs[o].pane == pane;
+                            let before = (0..i).rev().find(|&o| near(o));
+                            let after = (i + 1..titles.len()).find(|&o| near(o));
                             let same = |o: usize| ide.tabs[o].pinned == t.pinned;
-                            if q.x < r.left() && i > 0 && same(i - 1) {
-                                swap = Some((i, i - 1));
-                            } else if q.x > r.right() && i + 1 < titles.len() && same(i + 1) {
-                                swap = Some((i, i + 1));
+                            if q.x < r.left()
+                                && let Some(o) = before.filter(|&o| same(o))
+                            {
+                                swap = Some((i, o));
+                            } else if q.x > r.right()
+                                && let Some(o) = after.filter(|&o| same(o))
+                            {
+                                swap = Some((i, o));
                             }
                         }
                         if c.clicked() && t.pinned {
@@ -1003,8 +1099,8 @@ fn tabs(ui: &mut Ui, ide: &mut Ide, head: Rect) {
                             c.context_menu(|ui| {
                                 ui.spacing_mut().item_spacing.y = 0.0;
                                 let n = titles.len();
-                                // Closing many keeps the pinned ones.
-                                let loose = |o: &usize| !ide.tabs[*o].pinned;
+                                // Closing many keeps the pinned ones, and the tabs of the other pane.
+                                let loose = |o: &usize| !ide.tabs[*o].pinned && ide.tabs[*o].pane == pane;
                                 for (name, which) in [
                                     ("Close", vec![i]),
                                     ("Close Others", (0..n).filter(|o| *o != i).filter(loose).collect()),
@@ -1026,13 +1122,35 @@ fn tabs(ui: &mut Ui, ide: &mut Ide, head: Rect) {
                                     ui.copy_text(path.to_string_lossy().into_owned());
                                     ui.close();
                                 }
+                                widgets::menu_line(ui);
+                                for (id, name) in [
+                                    ("split-right", "Split Right"),
+                                    ("split-down", "Split Down"),
+                                    ("move-to-other-pane", "Move to Opposite Group"),
+                                    ("unsplit", "Unsplit"),
+                                ] {
+                                    let can = id != "unsplit" || ide.split.is_some();
+                                    if widgets::menu_item(ui, "", name, "", can).clicked() {
+                                        split_do = Some((i, id));
+                                        ui.close();
+                                    }
+                                }
                             });
                         }
                     }
                 });
             });
     });
-    if let Some(i) = pin {
+    if let Some((i, what)) = split_do {
+        ide.active = i;
+        ide.settle_views();
+        match what {
+            "split-right" => ide.split(false),
+            "split-down" => ide.split(true),
+            "move-to-other-pane" => ide.move_to_other_pane(),
+            _ => ide.unsplit(),
+        }
+    } else if let Some(i) = pin {
         ide.toggle_pin(i);
     } else if let Some((a, b)) = swap {
         ide.tabs.swap(a, b);
@@ -1069,7 +1187,7 @@ pub fn inspection(ui: &mut Ui, ide: &mut Ide, ed: &crate::editor::Editor, body: 
     if errors > 0 {
         parts.push(("error", p.red, errors.to_string()));
     }
-    let at = egui::Id::unique("problem counts");
+    let at = egui::Id::unique(("problem counts", &ed.path, ed.view));
     if parts.is_empty() {
         ui.data_mut(|d| d.remove::<Rect>(at));
         return;

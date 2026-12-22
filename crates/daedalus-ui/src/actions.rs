@@ -399,6 +399,26 @@ pub fn all() -> Vec<Action> {
             i.settings.show_whitespace = !i.settings.show_whitespace;
             i.save_settings();
         }),
+        a("split-right", "Split Right", "View", "", |i| i.split(false)).when(|i| !i.tabs.is_empty()),
+        a("split-down", "Split Down", "View", "", |i| i.split(true)).when(|i| !i.tabs.is_empty()),
+        a(
+            "move-to-other-pane",
+            "Move to Opposite Group",
+            "View",
+            "",
+            Ide::move_to_other_pane,
+        )
+        .when(|i| i.tabs.len() > 1),
+        a("unsplit", "Unsplit", "View", "", Ide::unsplit).when(|i| i.split.is_some()),
+        // Alt+Tab, WebStorm's key for it, is taken by the desktop on Linux.
+        a("other-pane", "Go to Next Splitter", "View", "", |i| {
+            if let Some(o) = i.shown_in(1 - i.focused_pane()) {
+                i.active = o;
+                i.settle_views();
+                i.focus_editor = true;
+            }
+        })
+        .when(|i| i.split.is_some()),
         a("pin-tab", "Pin or Unpin Tab", "View", "", |i| i.toggle_pin(i.active))
             .when(|i| !i.tabs.is_empty())
             .icon("pin"),

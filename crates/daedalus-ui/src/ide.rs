@@ -32,8 +32,32 @@ pub enum Content {
     Picture(Box<crate::picture::Picture>),
     /// A file that cannot be shown as text, and why.
     Message(String),
+    /// A second view of a file open in the other pane of a split.
+    Mirror(Box<Mirror>),
     /// Only while it is being drawn.
     Away,
+}
+
+/// The second view of a file shown in both panes: the tab `of` holds the text.
+/// The editor holds the view of whichever of the two tabs was chosen last; the
+/// other view waits here (`swapped` says which is which).
+pub struct Mirror {
+    pub of: u64,
+    pub view: crate::editor::View,
+    pub swapped: bool,
+}
+
+/// The editor area in two panes, side by side or one over the other. Each tab is
+/// in one of them ([`Tab::pane`]); the pane of the chosen tab has the focus.
+pub struct Split {
+    /// One over the other.
+    pub down: bool,
+    /// How much of the area the first pane has.
+    pub share: f32,
+    /// The tab shown in the pane without the focus.
+    pub other: u64,
+    /// The tab chosen when the views were last put right.
+    last: u64,
 }
 
 pub struct Tab {
@@ -43,6 +67,8 @@ pub struct Tab {
     pub content: Content,
     /// Pinned tabs stay at the front and are kept when others are closed.
     pub pinned: bool,
+    /// The pane of a split it is in: 0 the first, 1 the second.
+    pub pane: u8,
 }
 
 /// Moves the tab at `i`, just pinned or unpinned, to the edge of the pinned
@@ -139,6 +165,7 @@ pub struct Ide {
     pub files: Arc<Vec<PathBuf>>,
     pub tabs: Vec<Tab>,
     pub active: usize,
+    pub split: Option<Split>,
     pub next_id: u64,
     pub layout: Layout,
     /// The tool window one works in: its stripe button is in the product's colour.
@@ -240,6 +267,7 @@ impl Ide {
             files: Arc::default(),
             tabs: Vec::new(),
             active: 0,
+            split: None,
             next_id: 1,
             layout: Layout {
                 left: "project",
@@ -669,18 +697,247 @@ impl Ide {
 
     // ---- tabs and files -----------------------------------------------------
 
+    /// The editor of the chosen tab; for a second view, the editor of its file.
     pub fn editor(&self) -> Option<&Editor> {
-        match self.tabs.get(self.active).map(|t| &t.content) {
+        match self.tabs.get(self.text_of(self.active)).map(|t| &t.content) {
             Some(Content::Editor(e)) => Some(e),
             _ => None,
         }
     }
 
     pub fn editor_mut(&mut self) -> Option<&mut Editor> {
-        match self.tabs.get_mut(self.active).map(|t| &mut t.content) {
+        self.settle_views();
+        let at = self.text_of(self.active);
+        match self.tabs.get_mut(at).map(|t| &mut t.content) {
             Some(Content::Editor(e)) => Some(e),
             _ => None,
         }
+    }
+
+    /// The tab that holds the text shown in tab `i`: itself, or for a second view
+    /// the tab of its file.
+    pub fn text_of(&self, i: usize) -> usize {
+        match self.tabs.get(i).map(|t| &t.content) {
+            Some(Content::Mirror(m)) => self.tabs.iter().position(|t| t.id == m.of).unwrap_or(i),
+            _ => i,
+        }
+    }
+
+    // ---- the split ----------------------------------------------------------
+
+    /// The pane of the chosen tab.
+    pub fn focused_pane(&self) -> u8 {
+        self.tabs.get(self.active).map_or(0, |t| t.pane)
+    }
+
+    /// The tab shown in `pane`.
+    pub fn shown_in(&self, pane: u8) -> Option<usize> {
+        if self.focused_pane() == pane {
+            return (self.active < self.tabs.len()).then_some(self.active);
+        }
+        let other = self.split.as_ref()?.other;
+        self.tabs.iter().position(|t| t.id == other)
+    }
+
+    /// Splits the editor area, with the chosen file in both panes, or turns a split
+    /// the other way. There are two panes at most.
+    pub fn split(&mut self, down: bool) {
+        if let Some(s) = &mut self.split {
+            s.down = down;
+            return;
+        }
+        let at = self.text_of(self.active);
+        let Some(t) = self.tabs.get(at) else { return };
+        let (of, title, path) = (t.id, t.title.clone(), t.path.clone());
+        let Content::Editor(e) = &t.content else {
+            // What is not text is moved over, if something stays behind.
+            if self.tabs.len() > 1 {
+                self.split = Some(Split {
+                    down,
+                    share: 0.5,
+                    other: 0,
+                    last: of,
+                });
+                self.move_to_other_pane();
+            }
+            return;
+        };
+        let id = self.next_id;
+        let view = crate::editor::View::of(e, id);
+        self.split = Some(Split {
+            down,
+            share: 0.5,
+            other: of,
+            last: of,
+        });
+        self.next_id += 1;
+        self.tabs.insert(
+            at + 1,
+            Tab {
+                id,
+                title,
+                path,
+                content: Content::Mirror(Box::new(Mirror {
+                    of,
+                    view,
+                    swapped: false,
+                })),
+                pinned: false,
+                pane: 1,
+            },
+        );
+        self.active = at + 1;
+        self.settle_views();
+        self.focus_editor = true;
+    }
+
+    /// Moves the chosen tab to the other pane, splitting if there is none.
+    pub fn move_to_other_pane(&mut self) {
+        let Some(t) = self.tabs.get(self.active) else { return };
+        let to = 1 - t.pane;
+        let id = t.id;
+        if self.split.is_none() {
+            if self.tabs.len() < 2 {
+                return;
+            }
+            self.split = Some(Split {
+                down: false,
+                share: 0.5,
+                other: 0,
+                last: id,
+            });
+        }
+        // A second view going where its file is shown is not needed.
+        let file = match &self.tabs[self.active].content {
+            Content::Mirror(m) => Some(m.of),
+            _ => self.tabs.iter().find_map(|o| match &o.content {
+                Content::Mirror(m) if m.of == id => Some(o.id),
+                _ => None,
+            }),
+        };
+        if let Some(f) = file
+            && self.tabs.iter().any(|o| o.id == f && o.pane == to)
+        {
+            if let Some(i) = self.tabs.iter().position(|o| o.id == f) {
+                let mirror = if matches!(self.tabs[self.active].content, Content::Mirror(_)) {
+                    self.active
+                } else {
+                    i
+                };
+                self.active = if mirror == i { self.active } else { i };
+                self.drop_mirror(mirror);
+            }
+        } else {
+            self.tabs[self.active].pane = to;
+        }
+        if let Some(s) = &mut self.split {
+            s.last = 0;
+        }
+        self.settle_views();
+        self.focus_editor = true;
+    }
+
+    /// Puts all the tabs in one pane again.
+    pub fn unsplit(&mut self) {
+        let chosen = self.tabs.get(self.text_of(self.active)).map(|t| t.id);
+        while let Some(i) = self.tabs.iter().position(|t| matches!(t.content, Content::Mirror(_))) {
+            self.drop_mirror(i);
+        }
+        for t in &mut self.tabs {
+            t.pane = 0;
+        }
+        self.split = None;
+        if let Some(i) = self.tabs.iter().position(|t| Some(t.id) == chosen) {
+            self.active = i;
+        }
+    }
+
+    /// Takes away the second view at `i`, its file's editor keeping its own view.
+    fn drop_mirror(&mut self, i: usize) {
+        let Some(Tab {
+            content: Content::Mirror(m),
+            ..
+        }) = self.tabs.get_mut(i)
+        else {
+            return;
+        };
+        let (of, swapped) = (m.of, m.swapped);
+        let mut view = std::mem::take(&mut m.view);
+        if swapped && let Some(Content::Editor(e)) = self.tabs.iter_mut().find(|t| t.id == of).map(|t| &mut t.content) {
+            e.swap_view(&mut view);
+        }
+        let id = self.tabs[i].id;
+        self.tabs.remove(i);
+        if self.active > i || self.active >= self.tabs.len() {
+            self.active = self.active.saturating_sub(1);
+        }
+        if let Some(s) = &mut self.split
+            && s.other == id
+        {
+            s.other = of;
+        }
+    }
+
+    /// Keeps the split right after tabs were chosen, opened or closed: the editor of
+    /// a file in both panes holds the view of the chosen one, the pane without the
+    /// focus shows the tab chosen in it last, and an empty pane goes away.
+    pub fn settle_views(&mut self) {
+        let Some(s) = &self.split else { return };
+        let Some(now) = self.tabs.get(self.active) else {
+            self.unsplit();
+            return;
+        };
+        let (now_id, pane) = (now.id, now.pane);
+        let last = s.last;
+        let mut other = s.other;
+        // Focus moved to the other pane: what had it is shown in the pane left.
+        if let Some(l) = self.tabs.iter().find(|t| t.id == last)
+            && l.pane != pane
+        {
+            other = last;
+        }
+        if !self.tabs.iter().any(|t| t.id == other && t.pane != pane) {
+            match self.tabs.iter().find(|t| t.pane != pane) {
+                Some(t) => other = t.id,
+                None => {
+                    self.unsplit();
+                    return;
+                }
+            }
+        }
+        if let Some(s) = &mut self.split {
+            (s.other, s.last) = (other, now_id);
+        }
+        // Each second view: its editor holds the view of the chosen one of the two.
+        let mirrors: Vec<(usize, u64, bool)> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter_map(|(i, t)| match &t.content {
+                Content::Mirror(m) => Some((i, m.of, m.swapped)),
+                _ => None,
+            })
+            .collect();
+        for (i, of, swapped) in mirrors {
+            let want = self.tabs[i].id == now_id;
+            if want != swapped {
+                self.swap_mirror(i, of);
+            }
+        }
+    }
+
+    /// Changes over the view held by the editor of `of` and the one waiting in the
+    /// second view at `i`.
+    pub fn swap_mirror(&mut self, i: usize, of: u64) {
+        let Some(at) = self.tabs.iter().position(|t| t.id == of) else {
+            return;
+        };
+        let mut content = std::mem::replace(&mut self.tabs[i].content, Content::Away);
+        if let (Content::Mirror(m), Content::Editor(e)) = (&mut content, &mut self.tabs[at].content) {
+            e.swap_view(&mut m.view);
+            m.swapped = !m.swapped;
+        }
+        self.tabs[i].content = content;
     }
 
     pub fn editor_of(&mut self, path: &Path) -> Option<&mut Editor> {
@@ -698,10 +955,11 @@ impl Ide {
     pub fn open(&mut self, path: &Path) {
         self.push_place();
         self.saw(path);
-        if let Some(i) = self
-            .tabs
-            .iter()
-            .position(|t| t.path.as_deref() == Some(path) && !matches!(t.content, Content::Diff(_)))
+        // A file open in both panes is shown in the pane with the focus.
+        let pane = self.focused_pane();
+        let open = |t: &Tab| t.path.as_deref() == Some(path) && !matches!(t.content, Content::Diff(_));
+        if let Some(i) =
+            (self.tabs.iter().position(|t| open(t) && t.pane == pane)).or_else(|| self.tabs.iter().position(open))
         {
             self.active = i;
             self.focus_editor = true;
@@ -743,6 +1001,7 @@ impl Ide {
                 path,
                 content,
                 pinned: false,
+                pane: self.focused_pane(),
             },
         );
         self.active = at;
@@ -819,7 +1078,41 @@ impl Ide {
     }
 
     pub fn close_tab(&mut self, i: usize) {
-        if i >= self.tabs.len() || !self.save_tab(i) {
+        if i >= self.tabs.len() {
+            return;
+        }
+        if matches!(self.tabs[i].content, Content::Mirror(_)) {
+            self.drop_mirror(i);
+            self.settle_views();
+            self.focus_editor = true;
+            return;
+        }
+        if !self.save_tab(i) {
+            return;
+        }
+        // A file shown in the other pane too stays open there.
+        let id = self.tabs[i].id;
+        if let Some(m) = self
+            .tabs
+            .iter()
+            .position(|t| matches!(&t.content, Content::Mirror(m) if m.of == id))
+        {
+            let Content::Mirror(mut mirror) = std::mem::replace(&mut self.tabs[m].content, Content::Away) else {
+                return;
+            };
+            let mut text = std::mem::replace(&mut self.tabs[i].content, Content::Away);
+            if let Content::Editor(e) = &mut text
+                && !mirror.swapped
+            {
+                e.swap_view(&mut mirror.view);
+            }
+            self.tabs[m].content = text;
+            self.tabs.remove(i);
+            if self.active > i || self.active >= self.tabs.len() {
+                self.active = self.active.saturating_sub(1);
+            }
+            self.settle_views();
+            self.focus_editor = true;
             return;
         }
         let t = self.tabs.remove(i);
@@ -831,6 +1124,17 @@ impl Ide {
         if self.active > i || self.active >= self.tabs.len() {
             self.active = self.active.saturating_sub(1);
         }
+        // The tab chosen next is in the pane of the one closed, if any is left there.
+        if self.split.is_some()
+            && self.tabs.get(self.active).is_some_and(|n| n.pane != t.pane)
+            && let Some(n) = (0..self.tabs.len())
+                .rev()
+                .find(|&n| self.tabs[n].pane == t.pane && n < i.max(1))
+                .or_else(|| self.tabs.iter().position(|n| n.pane == t.pane))
+        {
+            self.active = n;
+        }
+        self.settle_views();
         self.focus_editor = true;
     }
 
@@ -874,7 +1178,7 @@ impl Ide {
             crate::code::format(self, true);
             return;
         }
-        self.save_now(self.active);
+        self.save_now(self.text_of(self.active));
     }
 
     pub fn save_now(&mut self, i: usize) {
@@ -1253,7 +1557,105 @@ impl Ide {
 
 #[cfg(test)]
 mod tests {
-    use super::pin_move;
+    use super::{Content, Ide, Setup, pin_move};
+    use daedalus_platform::env::Env;
+    use daedalus_platform::text::Caret;
+
+    /// An IDE whose folders are all in a temp folder of its own, with two files.
+    fn ide(name: &str) -> (Ide, std::path::PathBuf, std::path::PathBuf) {
+        let root = std::env::temp_dir().join(format!("daedalus-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let mut env = Env::default();
+        (env.config, env.data, env.cache, env.home) =
+            (root.join("config"), root.join("data"), root.join("cache"), root.clone());
+        let setup = Setup {
+            name: "Test",
+            version: "0",
+            about: "",
+            tile: &[],
+            tile_small: &[],
+            registry: Default::default(),
+            actions: Vec::new(),
+            windows: Vec::new(),
+            corners: Vec::new(),
+            completers: Vec::new(),
+            previews: Vec::new(),
+            settings_pages: Vec::new(),
+            plugins: Vec::new(),
+        };
+        let (a, b) = (root.join("a.txt"), root.join("b.txt"));
+        std::fs::write(&a, "one\ntwo\nthree\n").unwrap();
+        std::fs::write(&b, "bee\n").unwrap();
+        (Ide::new(egui::Context::default(), env, setup), a, b)
+    }
+
+    fn caret(i: &mut Ide) -> usize {
+        i.editor_mut().unwrap().carets.primary().head
+    }
+
+    #[test]
+    fn a_file_split_has_two_views_of_one_text() {
+        let (mut i, a, _) = ide("split-views");
+        i.open(&a);
+        i.split(false);
+        assert_eq!((i.tabs.len(), i.focused_pane()), (2, 1));
+        assert!(matches!(i.tabs[i.active].content, Content::Mirror(_)));
+        // Each view has its own caret; the text is one.
+        i.editor_mut().unwrap().carets = daedalus_platform::text::Carets::one(Caret::at(8));
+        i.active = 0;
+        assert_eq!(caret(&mut i), 0);
+        i.active = 1;
+        assert_eq!(caret(&mut i), 8);
+        let e = i.editor_mut().unwrap();
+        let mut at = e.carets.clone();
+        let edit = daedalus_platform::text::Edit::new(0..0, "zero\n");
+        e.buffer
+            .apply(vec![edit], &mut at, daedalus_platform::text::EditKind::Other);
+        i.active = 0;
+        assert!(i.editor().unwrap().buffer.rope().to_string().starts_with("zero"));
+        // Each frame puts the split right: the pane left shows the second view.
+        i.settle_views();
+        assert_eq!(i.split.as_ref().map(|s| s.other), Some(i.tabs[1].id));
+    }
+
+    #[test]
+    fn closing_a_file_shown_twice_keeps_the_other_view() {
+        let (mut i, a, _) = ide("split-close");
+        i.open(&a);
+        i.split(true);
+        i.editor_mut().unwrap().carets = daedalus_platform::text::Carets::one(Caret::at(4));
+        // The file's own tab goes; the second view becomes the file's tab, with its caret.
+        i.close_tab(0);
+        assert_eq!(i.tabs.len(), 1);
+        assert!(matches!(i.tabs[0].content, Content::Editor(_)));
+        assert_eq!(caret(&mut i), 4);
+        // Nothing is left in the first pane: the split is gone.
+        assert!(i.split.is_none());
+        assert_eq!(i.tabs[0].pane, 0);
+    }
+
+    #[test]
+    fn tabs_open_in_the_pane_with_the_focus_and_unsplit_brings_them_back() {
+        let (mut i, a, b) = ide("split-open");
+        i.open(&a);
+        i.split(false);
+        i.open(&b);
+        assert_eq!(i.tabs[i.active].pane, 1);
+        // Opening a file shown in both panes shows the one in the pane with the focus.
+        i.open(&a);
+        assert!(matches!(i.tabs[i.active].content, Content::Mirror(_)));
+        i.move_to_other_pane();
+        assert_eq!(i.tabs.len(), 2, "a second view moved next to its file is not needed");
+        i.unsplit();
+        assert!(i.split.is_none());
+        assert!(
+            i.tabs
+                .iter()
+                .all(|t| t.pane == 0 && !matches!(t.content, Content::Mirror(_)))
+        );
+        assert_eq!(i.tabs.len(), 2);
+    }
 
     #[test]
     fn pinned_tabs_stay_together_at_the_front() {

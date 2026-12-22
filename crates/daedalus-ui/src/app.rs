@@ -365,7 +365,7 @@ impl Running {
         let in_editor = self
             .ide
             .editor()
-            .is_some_and(|e| ui.memory(|m| m.has_focus(egui::Id::unique(("editor", &e.path)))));
+            .is_some_and(|e| ui.memory(|m| m.has_focus(egui::Id::unique(("editor", &e.path, e.view)))));
         let typing = ui.ctx().text_edit_focused();
         let in_console =
             ui.memory(|m| m.focused()).is_some() && !in_editor && !typing && self.ide.layout.bottom == "terminal";
