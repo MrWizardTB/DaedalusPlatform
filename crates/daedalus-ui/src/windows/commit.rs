@@ -144,11 +144,7 @@ impl ToolWindow for Commit {
         "Alt+0"
     }
 
-    fn header(&mut self, ui: &mut Ui, ide: &mut Ide) {
-        if ide.git.is_some() && icon_button(ui, "refresh", "Refresh", false).clicked() {
-            ide.refresh_git();
-        }
-    }
+    fn header(&mut self, _ui: &mut Ui, _ide: &mut Ide) {}
 
     fn ui(&mut self, ui: &mut Ui, ide: &mut Ide) {
         let p = theme::p();
@@ -174,6 +170,39 @@ impl ToolWindow for Commit {
         let foot = Rect::from_min_max(pos2(all.left(), all.bottom() - foot_height), all.max);
         let list = Rect::from_min_max(all.min, pos2(all.right(), foot.top()));
         self.out.retain(|o| g.changes.iter().any(|c| c.path == *o));
+        // As in WebStorm: the actions on the changes in a row of their own over the list.
+        let tools = Rect::from_min_size(list.min, vec2(list.width(), 32.0));
+        let list = Rect::from_min_max(pos2(list.left(), tools.bottom()), list.max);
+        let chosen = self
+            .selected
+            .as_ref()
+            .and_then(|s| g.changes.iter().find(|c| &c.path == s))
+            .cloned();
+        area(ui, "tools", tools, |ui| {
+            ui.horizontal_centered(|ui| {
+                ui.add_space(8.0);
+                ui.spacing_mut().item_spacing.x = 2.0;
+                if icon_button(ui, "refresh", "Refresh", false).clicked() {
+                    ide.refresh_git();
+                }
+                let some = chosen.is_some();
+                let can_undo = chosen.as_ref().is_some_and(|c| c.kind != Kind::Conflict);
+                ui.add_enabled_ui(can_undo, |ui| {
+                    if icon_button(ui, "undo", "Undo the Changes…", false).clicked()
+                        && let Some(c) = &chosen
+                    {
+                        Self::undo(ide, &g, c);
+                    }
+                });
+                ui.add_enabled_ui(some, |ui| {
+                    if icon_button(ui, "diff", "Show Changes", false).clicked()
+                        && let Some(c) = &chosen
+                    {
+                        Self::show_change(ide, c);
+                    }
+                });
+            });
+        });
         area(ui, "changes", list, |ui| {
             if let Some(b) = g.busy {
                 ui.horizontal(|ui| {
@@ -281,7 +310,9 @@ impl ToolWindow for Commit {
             .hline(foot.x_range(), foot.top() + 0.5, Stroke::new(1.0, p.line));
         area(ui, "message", foot.shrink2(vec2(12.0, 10.0)), |ui| {
             ui.spacing_mut().item_spacing.y = 8.0;
-            if check(ui, &mut self.amend, "Change the last commit").changed()
+            if check(ui, &mut self.amend, "Amend")
+                .on_hover_text("Change the last commit")
+                .changed()
                 && self.amend
                 && ide.commit_message.trim().is_empty()
             {
@@ -291,15 +322,10 @@ impl ToolWindow for Commit {
                     .unwrap_or_default();
             }
             let id = Id::unique("commit message");
-            let edge = if ui.memory(|m| m.has_focus(id)) {
-                p.focus
-            } else {
-                p.field_edge
-            };
             let h = (ui.available_height() - 38.0).max(30.0);
+            // The message is written on the editor's ground, in the code's letters, as in WebStorm.
             egui::Frame::new()
-                .fill(p.field)
-                .stroke(Stroke::new(1.0, edge))
+                .fill(p.editor)
                 .corner_radius(crate::theme::R_FIELD)
                 .inner_margin(8)
                 .show(ui, |ui| {
@@ -311,6 +337,7 @@ impl ToolWindow for Commit {
                                 vec2(ui.available_width(), h - 18.0),
                                 egui::TextEdit::multiline(&mut ide.commit_message)
                                     .id(id)
+                                    .font(theme::mono(13.0))
                                     .hint_text(RichText::new("What did you change, and why?").color(p.faint))
                                     .frame(egui::Frame::NONE),
                             );
