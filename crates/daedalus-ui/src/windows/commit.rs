@@ -135,7 +135,7 @@ impl ToolWindow for Commit {
         "Commit"
     }
     fn icon(&self) -> &'static str {
-        "branch"
+        "commit"
     }
     fn side(&self) -> Side {
         Side::Left
@@ -381,7 +381,7 @@ impl ToolWindow for Log {
         "Git"
     }
     fn icon(&self) -> &'static str {
-        "commit"
+        "branch"
     }
     fn side(&self) -> Side {
         Side::Bottom

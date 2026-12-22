@@ -78,6 +78,7 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, ide: &mut Ide, rect: Rect) {
     }
     // The code around the caret is shown in the status bar, after the path of the file.
     widgets::area(ui, "text", body, |ui| text_area(ui, ed, ide, body));
+    widgets::area(ui, "inspection", body, |ui| crate::shell::inspection(ui, ide, ed, body));
 }
 
 fn text_area(ui: &mut Ui, ed: &mut Editor, ide: &mut Ide, body: Rect) {
@@ -102,6 +103,7 @@ fn text_area(ui: &mut Ui, ed: &mut Editor, ide: &mut Ide, body: Rect) {
     let r = ui.interact(body, id, Sense::click_and_drag());
     if ide.focus_editor {
         ide.focus_editor = false;
+        ide.active_window = "";
         r.request_focus();
     }
     let focused = r.has_focus();

@@ -40,6 +40,11 @@ pub fn show(ui: &mut Ui, ide: &mut Ide, windows: &mut [Box<dyn ToolWindow>], scr
 
     let left = Rect::from_min_max(mid.min, pos2(mid.left() + STRIPE, mid.bottom()));
     let right = Rect::from_min_max(pos2(mid.right() - STRIPE, mid.top()), mid.max);
+    // A click outside every tool window means work in the editor; the window that
+    // gets the click takes it back below.
+    if ui.input(|i| i.pointer.any_pressed()) && !ui.rect_contains_pointer(left) && !ui.rect_contains_pointer(right) {
+        ide.active_window = "";
+    }
     widgets::area(ui, "left stripe", left, |ui| stripe(ui, ide, windows, left, true));
     widgets::area(ui, "right stripe", right, |ui| stripe(ui, ide, windows, right, false));
     ui.painter().vline(left.right() + 0.5, mid.y_range(), line);
@@ -550,13 +555,13 @@ fn stripe(ui: &mut Ui, ide: &mut Ide, windows: &[Box<dyn ToolWindow>], rect: Rec
     let mut top = rect.top() + 7.0;
     let mut low = rect.bottom() - 7.0;
     // The bottom group hangs from the lower end, in its own order.
-    let mut place = |w: &dyn ToolWindow| {
+    let place = |w: &dyn ToolWindow, top: &mut f32, low: &mut f32| {
         let y = if w.side() == Side::Bottom {
-            low -= 36.0;
-            low + 2.0
+            *low -= 36.0;
+            *low + 2.0
         } else {
-            top += 36.0;
-            top - 36.0
+            *top += 36.0;
+            *top - 36.0
         };
         Rect::from_min_size(pos2(rect.center().x - 16.0, y), vec2(32.0, 32.0))
     };
@@ -571,21 +576,45 @@ fn stripe(ui: &mut Ui, ide: &mut Ide, windows: &[Box<dyn ToolWindow>], rect: Rec
         .iter()
         .filter(|w| mine(w.as_ref()) && w.available(ide))
         .collect();
-    let (low_ones, high): (Vec<_>, Vec<_>) = list.into_iter().partition(|w| w.side() == Side::Bottom);
-    for w in high.into_iter().chain(low_ones.into_iter().rev()) {
-        let r = place(w.as_ref());
+    let (mut low_ones, high): (Vec<_>, Vec<_>) = list.into_iter().partition(|w| w.side() == Side::Bottom);
+    // As in WebStorm: Git is the lowest of all.
+    if let Some(i) = low_ones.iter().position(|w| w.id() == "log") {
+        let git = low_ones.remove(i);
+        low_ones.push(git);
+    }
+    let first_group = high
+        .iter()
+        .take_while(|w| matches!(w.id(), "project" | "commit"))
+        .count();
+    for (n, w) in high.into_iter().chain(low_ones.into_iter().rev()).enumerate() {
+        // A line under Project and Commit, before the other windows.
+        if left && n == first_group && first_group > 0 && w.side() != Side::Bottom {
+            let y = top + 2.0;
+            ui.painter().hline(
+                rect.center().x - 11.0..=rect.center().x + 11.0,
+                y,
+                Stroke::new(1.0, p.edge),
+            );
+            top += 7.0;
+        }
+        let r = place(w.as_ref(), &mut top, &mut low);
         let on = [ide.layout.left, ide.layout.right, ide.layout.bottom].contains(&w.id());
+        // The window with the focus is in the product's colour; one that is only open, grey.
+        let focused = on && ide.active_window == w.id();
         let resp = ui.interact(r, ui.scope_id().with(w.id()), Sense::click());
-        if on || resp.hovered() {
+        if focused {
+            ui.painter().rect_filled(r, 7.0, p.accent);
+        } else if on || resp.hovered() {
             ui.painter().rect_filled(r, 7.0, if on { p.pressed } else { p.hover });
         }
-        icons::mono(
-            ui.painter(),
-            w.icon(),
-            r.center(),
-            18.0,
-            if on || resp.hovered() { p.text } else { p.dim },
-        );
+        let ink = if focused {
+            p.on_accent
+        } else if on || resp.hovered() {
+            p.text
+        } else {
+            p.dim
+        };
+        icons::mono(ui.painter(), w.icon(), r.center(), 18.0, ink);
         if w.alert(ide) {
             ui.painter()
                 .circle_filled(r.right_top() + vec2(-8.0, 8.0), 3.5, p.accent);
@@ -641,6 +670,9 @@ fn tool_window(ui: &mut Ui, ide: &mut Ide, windows: &mut [Box<dyn ToolWindow>], 
         });
         let body = Rect::from_min_max(head.left_bottom(), rect.max);
         widgets::area(ui, "body", body, |ui| w.ui(ui, ide));
+        if ui.input(|i| i.pointer.any_pressed()) && ui.rect_contains_pointer(rect) {
+            ide.active_window = w.id();
+        }
     });
     if ide.layout.focus == id {
         ide.layout.focus = "";
@@ -875,12 +907,14 @@ fn tabs(ui: &mut Ui, ide: &mut Ide, head: Rect) {
             ide.close_tab(i);
         }
     }
-    // What the servers found, at the right end.
-    let Some(e) = ide.editor() else { return };
-    let (errors, warnings) = e.problem_count();
-    let ready = code_ready(ide, &e.path);
-    let mut x = head.right() - 14.0;
-    let y = head.center().y;
+}
+
+/// What the servers found in the file, in the editor's top right corner, as in WebStorm.
+/// A click opens the Problems window.
+pub fn inspection(ui: &mut Ui, ide: &mut Ide, ed: &crate::editor::Editor, body: Rect) {
+    let p = theme::p();
+    let (errors, warnings) = ed.problem_count();
+    let ready = code_ready(ide, &ed.path);
     let mut parts: Vec<(&str, Color32, String)> = Vec::new();
     if errors + warnings == 0 || ready == Some(false) {
         match ready {
@@ -895,31 +929,48 @@ fn tabs(ui: &mut Ui, ide: &mut Ide, head: Rect) {
     if errors > 0 {
         parts.push(("error", p.red, errors.to_string()));
     }
-    let end = x;
+    if parts.is_empty() {
+        return;
+    }
+    // Left of the scroll bar, on the first line.
+    let font = theme::ui(12.5);
+    let end = body.right() - 22.0;
+    let y = body.top() + 14.0;
+    let width: f32 = parts
+        .iter()
+        .map(|(_, _, n)| {
+            let w = if n.is_empty() {
+                0.0
+            } else {
+                ui.painter().layout_no_wrap(n.clone(), font.clone(), p.dim).size().x + 4.0
+            };
+            w + 20.0
+        })
+        .sum();
+    let r = Rect::from_min_max(pos2(end - width - 2.0, y - 10.0), pos2(end + 6.0, y + 10.0));
+    let resp = ui.interact(r, ui.scope_id().with("inspection"), Sense::click());
+    // Over long lines it keeps its own ground.
+    ui.painter()
+        .rect_filled(r, theme::R_ROW, if resp.hovered() { p.hover } else { p.editor });
+    let mut x = end;
     for (icon, color, n) in parts {
         if !n.is_empty() {
             x = ui
                 .painter()
-                .text(pos2(x, y), Align2::RIGHT_CENTER, n, theme::ui(12.5), p.dim)
+                .text(pos2(x, y), Align2::RIGHT_CENTER, n, font.clone(), p.dim)
                 .left()
                 - 4.0;
         }
         icons::color(ui.painter(), icon, pos2(x - 7.0, y), 14.0, color);
-        x -= 24.0;
+        x -= 20.0;
     }
-    if x < end {
-        let r = Rect::from_min_max(pos2(x, head.top() + 6.0), pos2(end + 4.0, head.bottom() - 6.0));
-        let tip = match ready {
-            Some(false) => "Reading the project…".to_string(),
-            _ if errors + warnings == 0 => "No problems found".into(),
-            _ => format!("{errors} errors, {warnings} warnings  F2 goes to the next"),
-        };
-        let resp = ui
-            .interact(r, ui.scope_id().with("inspection"), Sense::click())
-            .on_hover_text(tip);
-        if resp.clicked() {
-            ide.toggle_window("problems");
-        }
+    let tip = match ready {
+        Some(false) => "Reading the project…".to_string(),
+        _ if errors + warnings == 0 => "No problems found".into(),
+        _ => format!("{errors} errors, {warnings} warnings  F2 goes to the next"),
+    };
+    if resp.on_hover_text(tip).clicked() {
+        ide.toggle_window("problems");
     }
 }
 

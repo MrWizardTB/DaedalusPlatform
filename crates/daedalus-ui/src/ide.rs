@@ -139,6 +139,9 @@ pub struct Ide {
     pub active: usize,
     pub next_id: u64,
     pub layout: Layout,
+    /// The tool window one works in: its stripe button is in the product's colour.
+    /// Empty while one works in the editor.
+    pub active_window: &'static str,
     pub git: Option<RepoState>,
     git_busy: bool,
     git_again: bool,
@@ -241,6 +244,7 @@ impl Ide {
                 bottom_size: 232.0,
                 focus: "",
             },
+            active_window: "",
             git: None,
             git_busy: false,
             git_again: false,
@@ -1004,6 +1008,7 @@ impl Ide {
         if let Some(side) = self.windows.iter().find(|w| w.id == id).map(|w| w.side) {
             *self.slot(side) = id;
             self.layout.focus = id;
+            self.active_window = id;
         }
     }
 

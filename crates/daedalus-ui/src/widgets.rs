@@ -407,9 +407,10 @@ pub fn marked_text(p: &Painter, at: Pos2, s: &str, hits: &[usize], font: &FontId
     let mut job = egui::text::LayoutJob::default();
     for (i, ch) in s.chars().enumerate() {
         let on = hits.contains(&i);
-        let mut f = egui::TextFormat::simple(font.clone(), if on { c.link } else { c.text });
+        // As in WebStorm: the letters that match on the colour of found text.
+        let mut f = egui::TextFormat::simple(font.clone(), c.text);
         if on {
-            f.underline = Stroke::new(1.0, c.link);
+            f.background = c.found;
         }
         job.append(ch.encode_utf8(&mut [0; 4]), 0.0, f);
     }
