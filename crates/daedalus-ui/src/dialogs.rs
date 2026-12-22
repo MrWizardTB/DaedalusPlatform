@@ -1223,12 +1223,6 @@ impl Dialog for Search {
                         self.tab = *t;
                     }
                 }
-                if self.tab == Tab::Text {
-                    ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                        check(ui, &mut self.options.words, "Whole words");
-                        check(ui, &mut self.options.case, "Match case");
-                    });
-                }
             });
             let id = Id::unique("search field");
             focus_once(ui, id, &mut self.first);
@@ -1254,9 +1248,47 @@ impl Dialog for Search {
             );
             let font = theme::ui(14.0);
             let h = ui.fonts_mut(|f| f.row_height(&font));
+            // As in WebStorm: on Text, Match Case and Words are toggles at the end of the field.
+            let toggles = if self.tab == Tab::Text { 60.0 } else { 0.0 };
+            if self.tab == Tab::Text {
+                for (n, (on, short, tip)) in [
+                    (&mut self.options.case, "Cc", "Match Case"),
+                    (&mut self.options.words, "W", "Words"),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let r = Rect::from_center_size(
+                        pos2(band.right() - 44.0 + n as f32 * 30.0, band.center().y),
+                        vec2(26.0, 24.0),
+                    );
+                    let resp = ui
+                        .interact(r, ui.scope_id().with(("toggle", n)), Sense::click())
+                        .on_hover_text(tip);
+                    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, *on, tip));
+                    if *on || resp.hovered() {
+                        ui.painter()
+                            .rect_filled(r, theme::R_ROW, if *on { p.pressed } else { p.hover });
+                    }
+                    if *on {
+                        ui.painter()
+                            .rect_stroke(r, theme::R_ROW, Stroke::new(1.0, p.accent), egui::StrokeKind::Inside);
+                    }
+                    ui.painter().text(
+                        r.center(),
+                        Align2::CENTER_CENTER,
+                        short,
+                        theme::semibold(12.0),
+                        if *on { p.text } else { p.dim },
+                    );
+                    if resp.clicked() {
+                        *on = !*on;
+                    }
+                }
+            }
             let words = Rect::from_min_size(
                 pos2(band.left() + 26.0, band.center().y - h / 2.0),
-                vec2(band.width() - 30.0, h),
+                vec2(band.width() - 30.0 - toggles, h),
             );
             ui.put(
                 words,
@@ -1275,12 +1307,13 @@ impl Dialog for Search {
             }
             self.make(ide);
             let root = ide.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
+            let tall = (ui.ctx().content_rect().height() - 220.0).clamp(140.0, 420.0);
             ScrollArea::vertical()
-                .max_height(420.0)
-                .min_scrolled_height(420.0)
+                .max_height(tall)
+                .min_scrolled_height(tall)
                 .auto_shrink(false)
                 .show(ui, |ui| {
-                    ui.set_min_height(410.0);
+                    ui.set_min_height(tall - 10.0);
                     ui.spacing_mut().item_spacing.y = 0.0;
                     if self.list.is_empty() {
                         let (t, h) = match self.tab {
@@ -1432,20 +1465,28 @@ impl Dialog for Search {
                 .filter(|_| self.tab != Tab::Text)
                 .map(|f| ide.env.short(&f))
                 .unwrap_or_default();
-            ui.label(
-                RichText::new(if under.is_empty() { " ".into() } else { under })
-                    .color(p.faint)
-                    .size(12.0),
+            // One row under the list, as tall in every tab: the path, or on Text the count
+            // and the way to the Find window.
+            ui.allocate_ui_with_layout(
+                vec2(ui.available_width(), 22.0),
+                Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.set_height(22.0);
+                    if self.tab == Tab::Text && !self.list.is_empty() {
+                        let n = self.list.len();
+                        ui.label(
+                            RichText::new(format!("{n}{} places", if n >= 2000 { "+" } else { "" }))
+                                .color(p.dim)
+                                .size(12.0),
+                        );
+                        ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                            to_window = crate::widgets::link(ui, "Open in the Find window").clicked();
+                        });
+                    } else {
+                        ui.label(RichText::new(under).color(p.faint).size(12.0));
+                    }
+                },
             );
-            if self.tab == Tab::Text && !self.list.is_empty() {
-                ui.horizontal(|ui| {
-                    let n = self.list.len();
-                    ui.label(RichText::new(format!("{n}{} places", if n >= 2000 { "+" } else { "" })).color(p.dim));
-                    ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                        to_window = crate::widgets::link(ui, "Open in the Find window").clicked();
-                    });
-                });
-            }
         });
         if to_window {
             let hits = self
@@ -1555,6 +1596,10 @@ impl Dialog for Settings {
         let width = (ui.ctx().content_rect().width() - 60.0).min(860.0);
         let keep = modal(ui, "settings", width, "Settings", |ui| {
             let p = theme::p();
+            // As in WebStorm: a line between the pages and the page, from the title down to
+            // a line across the dialog over the buttons.
+            let top = ui.cursor().top() - 4.0;
+            let left = ui.max_rect().left();
             ui.horizontal_top(|ui| {
                 ui.vertical(|ui| {
                     ui.set_width(180.0);
@@ -1590,13 +1635,15 @@ impl Dialog for Settings {
                         RichText::new(names.get(self.page).copied().unwrap_or_default()).font(theme::semibold(14.0)),
                     );
                     ui.add_space(4.0);
+                    // Short windows and large sizes keep OK and Cancel on the screen.
+                    let tall = (ui.ctx().content_rect().height() - 200.0).clamp(140.0, 450.0);
                     ScrollArea::vertical()
                         .id_salt(self.page)
-                        .max_height(450.0)
-                        .min_scrolled_height(450.0)
+                        .max_height(tall)
+                        .min_scrolled_height(tall)
                         .auto_shrink(false)
                         .show(ui, |ui| {
-                            ui.set_min_height(440.0);
+                            ui.set_min_height(tall - 10.0);
                             ui.set_width(w - 14.0);
                             ui.spacing_mut().item_spacing.y = 7.0;
                             match self.page {
@@ -1614,6 +1661,11 @@ impl Dialog for Settings {
                         });
                 });
             });
+            ui.add_space(8.0);
+            let low = ui.cursor().top();
+            let edge = Stroke::new(1.0, p.line);
+            ui.painter().vline(left + 180.0 + 9.0, top..=low, edge);
+            ui.painter().hline(left - 20.0..=left + width - 20.0, low, edge);
             // Changes show at once; Cancel puts back what was there, OK and Apply keep them.
             buttons(ui, |ui| {
                 ok = button(ui, "OK", Look::Main).clicked();

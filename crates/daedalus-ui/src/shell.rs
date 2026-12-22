@@ -949,6 +949,13 @@ pub fn inspection(ui: &mut Ui, ide: &mut Ide, ed: &crate::editor::Editor, body: 
         .sum();
     let r = Rect::from_min_max(pos2(end - width - 2.0, y - 10.0), pos2(end + 6.0, y + 10.0));
     let resp = ui.interact(r, ui.scope_id().with("inspection"), Sense::click());
+    // Over a long line the counts keep the line's own ground, so no box shows.
+    let under: Color32 = ui
+        .data(|d| d.get_temp(egui::Id::unique("ground under the counts")))
+        .unwrap_or(p.editor);
+    // To the edge, so no letter shows on either side.
+    let cover = Rect::from_min_max(r.min - vec2(4.0, 0.0), pos2(body.right(), r.max.y));
+    ui.painter().rect_filled(cover, 0.0, under);
     if resp.hovered() {
         ui.painter().rect_filled(r, theme::R_ROW, p.hover);
     }

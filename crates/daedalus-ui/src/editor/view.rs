@@ -225,14 +225,23 @@ fn text_area(ui: &mut Ui, ed: &mut Editor, ide: &mut Ide, body: Rect) {
     let caret_line = ed.line();
     let full = |y: f32| Rect::from_min_size(pos2(body.left(), y), vec2(body.width(), m.row));
     let stopped = ide.debug.line_in(&ed.path);
+    // The problem counts sit on the first line, on its own ground.
+    let mut under = p.editor;
+    let counts = pos2(body.right() - 30.0, body.top() + 14.0);
     for (l, line) in &rows {
-        if stopped == Some(*l) {
-            ui.painter()
-                .rect_filled(full(line.y), 0.0, theme::mix(p.editor, p.accent, 0.35));
+        let ground = if stopped == Some(*l) {
+            theme::mix(p.editor, p.accent, 0.35)
         } else if *l == caret_line && ed.carets.count() == 1 {
-            ui.painter().rect_filled(full(line.y), 0.0, p.caret_line);
+            p.caret_line
+        } else {
+            continue;
+        };
+        ui.painter().rect_filled(full(line.y), 0.0, ground);
+        if full(line.y).contains(counts) {
+            under = ground;
         }
     }
+    ui.data_mut(|d| d.insert_temp(Id::unique("ground under the counts"), under));
     let paint_range = |start: usize, end: usize, c: Color32, round: f32| {
         let ((l0, c0), (l1, c1)) = (ed.buffer.line_col(start), ed.buffer.line_col(end));
         for (l, line) in rows.iter().filter(|r| (l0..=l1).contains(&r.0)) {
