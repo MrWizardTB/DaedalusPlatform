@@ -422,7 +422,11 @@ fn git_menu(ui: &mut Ui, ide: &mut Ide) {
                 label(ui, if remote { "On the Server" } else { "Branches" });
                 for (name, _) in list {
                     let here = *name == g.branch;
-                    if widgets::menu_item(ui, if here { "check" } else { "branch" }, name, "", !here).clicked() {
+                    // The branch in use is marked, not greyed out: it is the one thing to find here.
+                    let hint = if here { "current" } else { "" };
+                    if widgets::menu_item(ui, if here { "check" } else { "branch" }, name, hint, true).clicked()
+                        && !here
+                    {
                         let short = name.split_once('/').map_or(name.as_str(), |x| x.1);
                         let to = if remote { short } else { name };
                         ide.git_run(&["switch", to], &format!("Now on {to}"));
@@ -890,9 +894,7 @@ fn status_bar(ui: &mut Ui, ide: &mut Ide, bar: Rect) {
         });
         if tip.is_empty() { resp } else { resp.on_hover_text(tip) }
     };
-    if piece(ui, "bell", Some(("notifications", p.dim)), "", "Notifications").clicked() {
-        ide.toggle_window("notifications");
-    }
+    // Notifications have their place on the right stripe, as in the IDEs people know.
     let path = ide.active_path();
     if let Some(s) = path.as_ref().and_then(|p| ide.code.status(p)) {
         let (icon, c, tip) = match &s.state {

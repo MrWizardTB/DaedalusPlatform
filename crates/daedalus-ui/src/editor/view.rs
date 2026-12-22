@@ -1324,8 +1324,8 @@ fn breadcrumbs(ui: &mut Ui, ed: &mut Editor, rect: Rect) {
     let head = ed.carets.primary().head;
     let mut x = rect.left() + 13.0;
     let y = rect.center().y;
-    let name = ed.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-    let mut parts: Vec<(String, usize)> = vec![(name, 0)];
+    // Only the code around the caret: the file's own path is in the status bar.
+    let mut parts: Vec<(String, usize)> = Vec::new();
     parts.extend(
         ed.outline
             .iter()

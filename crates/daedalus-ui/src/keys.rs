@@ -57,7 +57,12 @@ impl Shortcut {
                 out.push('+');
             }
         }
-        out + self.key.name()
+        // Signs as signs: "Ctrl+/", not "Ctrl+Slash".
+        out + if is_sign(self.key) {
+            self.key.symbol_or_name()
+        } else {
+            self.key.name()
+        }
     }
 }
 

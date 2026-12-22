@@ -106,6 +106,13 @@ pub fn button(ui: &mut Ui, label: &str, look: Look) -> Response {
         };
     }
     let fade = |c: Color32| if on { c } else { c.gamma_multiply(0.45) };
+    // A main button that cannot be used yet is quiet, but its words stay readable.
+    let (fill, edge, ink, fade): (Color32, Color32, Color32, &dyn Fn(Color32) -> Color32) = if !on && look == Look::Main
+    {
+        (p.hover, p.hover, p.dim, &|c| c)
+    } else {
+        (fill, edge, ink, &fade)
+    };
     ui.painter().rect(
         rect,
         theme::R_PILL,
@@ -297,7 +304,13 @@ pub fn popup_frame() -> Frame {
 }
 
 /// An empty place: what will be here, and how to begin.
+/// Says why an area is empty.
 pub fn empty(ui: &mut Ui, title: &str, hint: &str) {
+    empty_words(ui, title, hint);
+}
+
+/// The words of an empty area. Returns where they end.
+fn empty_words(ui: &mut Ui, title: &str, hint: &str) -> f32 {
     let p = theme::p();
     let r = ui.available_rect_before_wrap();
     let c = pos2(r.center().x, r.top() + (r.height() * 0.38).min(150.0));
@@ -315,8 +328,28 @@ pub fn empty(ui: &mut Ui, title: &str, hint: &str) {
             egui::text::LayoutJob::simple(hint.to_owned(), theme::ui(12.0), p.faint, (r.width() - 32.0).max(40.0));
         job.halign = egui::Align::Center;
         let g = ui.painter().layout_job(job);
+        let bottom = c.y + 16.0 + g.size().y;
         ui.painter().galley(c + vec2(0.0, 16.0), g, p.faint);
+        return bottom;
     }
+    c.y + 8.0
+}
+
+/// An empty area with the one thing to do in it, right under its words.
+pub fn empty_action(ui: &mut Ui, title: &str, hint: &str, label: &str) -> bool {
+    let r = ui.available_rect_before_wrap();
+    let bottom = empty_words(ui, title, hint);
+    let p = theme::p();
+    let w = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), theme::medium(13.0), p.text)
+        .size()
+        .x;
+    let place = Rect::from_center_size(pos2(r.center().x, bottom + 30.0), vec2((w + 28.0).max(72.0), 28.0));
+    ui.scope_builder(egui::UiBuilder::new().max_rect(place), |ui| {
+        button(ui, label, Look::Main).clicked()
+    })
+    .inner
 }
 
 /// A border that can be dragged. `size` belongs to the area after it, or

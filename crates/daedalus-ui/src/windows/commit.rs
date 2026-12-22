@@ -292,7 +292,7 @@ impl ToolWindow for Commit {
             }
             let id = Id::unique("commit message");
             let edge = if ui.memory(|m| m.has_focus(id)) {
-                p.accent
+                p.focus
             } else {
                 p.field_edge
             };
@@ -300,7 +300,7 @@ impl ToolWindow for Commit {
             egui::Frame::new()
                 .fill(p.field)
                 .stroke(Stroke::new(1.0, edge))
-                .corner_radius(6)
+                .corner_radius(crate::theme::R_FIELD)
                 .inner_margin(8)
                 .show(ui, |ui| {
                     ScrollArea::vertical()

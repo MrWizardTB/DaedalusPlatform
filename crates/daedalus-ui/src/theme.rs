@@ -352,7 +352,7 @@ pub fn set_dark(ctx: &egui::Context, dark: bool) {
         v.faint_bg_color = p.hover;
         v.hyperlink_color = p.link;
         v.selection.bg_fill = p.text_selection;
-        v.selection.stroke = Stroke::new(1.0, p.accent);
+        v.selection.stroke = Stroke::new(1.0, p.focus);
         v.text_cursor.stroke = Stroke::new(1.5, p.text);
         let shadow = Shadow {
             offset: [0, 6],
