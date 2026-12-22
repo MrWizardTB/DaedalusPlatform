@@ -500,6 +500,8 @@ pub struct Folder {
     list: Vec<project::Entry>,
     chosen: Option<PathBuf>,
     first: bool,
+    /// Files with this ending are listed and chosen instead of a folder.
+    files: Option<&'static str>,
     then: Answer,
 }
 
@@ -518,10 +520,40 @@ impl Folder {
             list: Vec::new(),
             chosen: None,
             first: true,
+            files: None,
             then: Box::new(then),
         };
         f.go(from);
         f
+    }
+
+    /// The same, for a file whose name ends with `ending`.
+    pub fn file(
+        title: &'static str,
+        button: &'static str,
+        from: &Path,
+        ending: &'static str,
+        then: impl Fn(&mut Ide, &str) + 'static,
+    ) -> Self {
+        let mut f = Self::new(title, button, from, then);
+        f.files = Some(ending);
+        f.go(from);
+        f
+    }
+
+    fn listed(&self, dir: &Path) -> Vec<project::Entry> {
+        project::list(dir)
+            .into_iter()
+            .filter(|e| !e.name.starts_with('.'))
+            .filter(|e| e.dir || self.files.is_some_and(|end| e.name.ends_with(end)))
+            .collect()
+    }
+
+    fn fits(&self, path: &Path) -> bool {
+        match self.files {
+            None => path.is_dir(),
+            Some(end) => path.is_file() && path.to_string_lossy().ends_with(end),
+        }
     }
 
     pub fn open(ide: &Ide) -> Self {
@@ -538,10 +570,7 @@ impl Folder {
     fn go(&mut self, dir: &Path) {
         self.at = dir.to_path_buf();
         self.path = dir.to_string_lossy().into_owned();
-        self.list = project::list(dir)
-            .into_iter()
-            .filter(|e| e.dir && !e.name.starts_with('.'))
-            .collect();
+        self.list = self.listed(dir);
         self.chosen = None;
     }
 }
@@ -569,16 +598,16 @@ impl Dialog for Folder {
                         |r| ide.env.home.join(r.trim_start_matches('/')),
                     );
                     if full.is_dir() {
-                        self.list = project::list(&full)
-                            .into_iter()
-                            .filter(|e| e.dir && !e.name.starts_with('.'))
-                            .collect();
+                        self.list = self.listed(&full);
                         self.at = full;
                         self.chosen = None;
+                    } else if self.fits(&full) {
+                        self.chosen = Some(full);
                     }
                 }
             });
             let mut into = None;
+            let mut picked_now = false;
             let p = theme::p();
             egui::Frame::new()
                 .fill(p.editor)
@@ -593,12 +622,18 @@ impl Dialog for Folder {
                         .show(ui, |ui| {
                             ui.spacing_mut().item_spacing.y = 0.0;
                             if self.list.is_empty() {
-                                crate::widgets::empty(ui, "No folders in here", "");
+                                let none = if self.files.is_some() {
+                                    "Nothing to choose in here"
+                                } else {
+                                    "No folders in here"
+                                };
+                                crate::widgets::empty(ui, none, "");
                             }
                             for e in &self.list {
                                 let on = self.chosen.as_ref() == Some(&e.path);
                                 let (r, resp) = row(ui, 27.0, on, &e.name);
-                                icons::mono(ui.painter(), "folder", pos2(r.left() + 24.0, r.center().y), 16.0, p.dim);
+                                let icon = if e.dir { "folder" } else { "file" };
+                                icons::mono(ui.painter(), icon, pos2(r.left() + 24.0, r.center().y), 16.0, p.dim);
                                 text(
                                     ui.painter(),
                                     pos2(r.left() + 40.0, r.center().y),
@@ -608,8 +643,11 @@ impl Dialog for Folder {
                                     p.text,
                                     r.width() - 60.0,
                                 );
-                                if resp.double_clicked() {
+                                if resp.double_clicked() && e.dir {
                                     into = Some(e.path.clone());
+                                } else if resp.double_clicked() {
+                                    self.chosen = Some(e.path.clone());
+                                    picked_now = true;
                                 } else if resp.clicked() {
                                     self.chosen = Some(e.path.clone());
                                 }
@@ -620,8 +658,12 @@ impl Dialog for Folder {
                 self.go(&d);
             }
             let pick = self.chosen.clone().unwrap_or(self.at.clone());
+            let fits = self.fits(&pick);
+            if picked_now && fits {
+                done = Some(pick.clone());
+            }
             buttons(ui, |ui| {
-                ui.add_enabled_ui(pick.is_dir(), |ui| {
+                ui.add_enabled_ui(fits, |ui| {
                     if button(ui, self.button, Look::Main).clicked() || entered(ui) {
                         done = Some(pick.clone());
                     }
@@ -2407,8 +2449,8 @@ fn appearance(ui: &mut Ui, ide: &mut Ide) {
             "light".into()
         };
     }
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 18.0;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(18.0, 6.0);
         let dir = crate::looks::themes_dir(&ide.env.config);
         if widgets::link(ui, "Open the themes folder").clicked() {
             let opened = std::fs::create_dir_all(&dir)
@@ -2422,6 +2464,11 @@ fn appearance(ui: &mut Ui, ide: &mut Ide) {
             ide.looks.read(&ide.registry, &ide.env.config);
             ide.looks.told.clear();
             ide.apply_look();
+        }
+        if widgets::link(ui, "Import a theme file…").clicked() {
+            let from = ide.env.home.clone();
+            let chooser = Folder::file("Import a Theme File", "Import", &from, ".toml", import_theme_file);
+            ide.dialogs.push(Box::new(chooser));
         }
         if widgets::link(ui, "Save these colours as a theme file").clicked() {
             save_theme_file(ide, &dir);
@@ -2595,6 +2642,50 @@ fn theme_cards(ui: &mut Ui, ide: &mut Ide) {
 }
 
 /// The colours in use, every one written out, as a new file of the themes folder.
+/// Copies a theme file into the themes folder and puts it in use; a file that is
+/// not a theme is told and not copied.
+fn import_theme_file(ide: &mut Ide, from: &str) {
+    let from = Path::new(from);
+    let read = std::fs::read_to_string(from)
+        .map_err(|e| e.to_string())
+        .and_then(|text| daedalus_platform::themes::ThemeFile::parse(&text).map(|t| (t, text)));
+    let (file, text) = match read {
+        Ok(t) => t,
+        Err(e) => {
+            let name = from.file_name().map(|n| n.to_string_lossy()).unwrap_or_default();
+            ide.note(Tone::Error, "The theme was not imported", &format!("{name}: {e}"));
+            return;
+        }
+    };
+    let dir = crate::looks::themes_dir(&ide.env.config);
+    let stem = daedalus_platform::themes::file_name(&file.name);
+    let (mut path, mut n) = (dir.join(format!("{stem}.toml")), 2);
+    while path.exists() {
+        path = dir.join(format!("{stem}-{n}.toml"));
+        n += 1;
+    }
+    let written = std::fs::create_dir_all(&dir)
+        .map_err(|e| e.to_string())
+        .and_then(|()| project::write_file(&path, &text));
+    match written {
+        Ok(()) => {
+            ide.looks.read(&ide.registry, &ide.env.config);
+            if let Some(id) = path.file_stem().and_then(|s| s.to_str()) {
+                ide.settings.theme = format!("file:{id}");
+                ide.settings.scheme.clear();
+            }
+            // Chosen from a dialog over Settings, so it is put in use here.
+            ide.apply_look();
+            ide.note(
+                Tone::Info,
+                "The theme was imported",
+                &format!("{} is in use.", file.name),
+            );
+        }
+        Err(e) => ide.note(Tone::Error, "The theme was not imported", &e),
+    }
+}
+
 fn save_theme_file(ide: &mut Ide, dir: &Path) {
     let mut file = theme::export(theme::theme());
     file.name = format!("My {}", file.name.trim_start_matches("My "));
