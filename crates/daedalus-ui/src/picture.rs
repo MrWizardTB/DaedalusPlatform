@@ -59,7 +59,7 @@ fn look(b: &[u8]) -> Option<(&'static str, (u32, u32))> {
     None
 }
 
-fn base64(b: &[u8]) -> String {
+pub(crate) fn base64(b: &[u8]) -> String {
     const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(b.len() * 4 / 3 + 4);
     for c in b.chunks(3) {

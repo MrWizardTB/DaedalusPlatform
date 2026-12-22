@@ -119,6 +119,32 @@ fn texture(ctx: &Context, key: &str, svg: &'static [u8], px: (u32, u32), flat: b
     made
 }
 
+/// A picture file on the disk (SVG or PNG), such as an app's icon from the system's
+/// icon theme, as a texture `px` wide. Read once; `None` if it cannot be drawn.
+pub fn file_texture(ctx: &Context, path: &std::path::Path, px: u32) -> Option<TextureHandle> {
+    let id = Id::unique(("file icon", path, px));
+    if let Some(t) = ctx.data(|d| d.get_temp::<Option<TextureHandle>>(id)) {
+        return t;
+    }
+    let bytes = std::fs::read(path).ok();
+    let svg = bytes.map(|b| {
+        if path.extension().is_some_and(|e| e == "svg") {
+            b
+        } else {
+            format!(
+                "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{px}\" height=\"{px}\"><image width=\"{px}\" height=\"{px}\" href=\"data:image/png;base64,{}\"/></svg>",
+                crate::picture::base64(&b)
+            )
+            .into_bytes()
+        }
+    });
+    let made = svg
+        .and_then(|s| rasterize(&s, (px, px), false))
+        .map(|image| ctx.load_texture(path.to_string_lossy(), image, TextureOptions::LINEAR));
+    ctx.data_mut(|d| d.insert_temp(id, made.clone()));
+    made
+}
+
 /// `flat` keeps only the shape, in white.
 pub fn rasterize(svg: &[u8], (w, h): (u32, u32), flat: bool) -> Option<ColorImage> {
     let text = std::str::from_utf8(svg).ok()?.replace("currentColor", "#ffffff");

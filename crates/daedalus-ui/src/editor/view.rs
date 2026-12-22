@@ -228,8 +228,9 @@ fn text_area(ui: &mut Ui, ed: &mut Editor, ide: &mut Ide, body: Rect) {
     // The problem counts sit on the first line; it keeps its ground under them.
     let counts_at: Option<Rect> = ui.data(|d| d.get_temp(Id::unique("problem counts")));
     let mut under = None;
+    let row_y = body.top() + 14.0;
     for (l, line) in &rows {
-        if counts_at.is_some_and(|c| full(line.y).contains(c.center())) {
+        if full(line.y).y_range().contains(row_y) {
             under = Some((full(line.y), p.editor));
         }
         let ground = if stopped == Some(*l) {
@@ -399,9 +400,16 @@ fn text_area(ui: &mut Ui, ed: &mut Editor, ide: &mut Ide, body: Rect) {
     let over = hovered.and_then(|q| hit(q).map(|h| (h, q)));
     mouse(ui, ed, ide, &r, target, pointer, &m, body);
 
-    // Over the letters of a long line, under the scroll bar.
-    if let (Some(c), Some((row, ground))) = (counts_at, under) {
-        let cover = Rect::from_min_max(pos2(c.left() - 4.0, row.top()), pos2(body.right(), row.bottom()));
+    // Over the letters of a long line, under the scroll bar; the plugins' corner buttons
+    // sit on the same row, left of the counts.
+    let corner_at: Option<Rect> = ui.data(|d| d.get_temp(Id::unique("corner buttons")));
+    let covered = [counts_at, corner_at]
+        .into_iter()
+        .flatten()
+        .map(|r| r.left())
+        .reduce(f32::min);
+    if let (Some(l), Some((row, ground))) = (covered, under) {
+        let cover = Rect::from_min_max(pos2(l - 4.0, row.top()), pos2(body.right(), row.bottom()));
         ui.painter().rect_filled(cover, 0.0, ground);
     }
     let bar = scroll_bars(ui, ed, id, body, &m, rows_total(ed, gone), most, widest);
@@ -1070,34 +1078,46 @@ fn scroll_bars(
     bar
 }
 
-/// The buttons of plugins at the top right, while the mouse is near.
+/// The buttons of plugins at the top right, while the mouse is near: as in WebStorm,
+/// on the row of the problem counts and left of them, on the line's own ground.
 fn corner(ui: &mut Ui, ed: &Editor, ide: &mut Ide, body: Rect, bar: Rect) {
+    let at = Id::unique("corner buttons");
     let near = Rect::from_min_max(
-        pos2(body.right() - 260.0, body.top()),
+        pos2(body.right() - 320.0, body.top()),
         pos2(body.right(), body.top() + 90.0),
     );
-    if !ui.rect_contains_pointer(near) {
+    let shown: Vec<_> = ide
+        .corners
+        .iter()
+        .copied()
+        .filter(|c| (c.shows)(ide, &ed.path))
+        .collect();
+    let pointer_near = ui.input(|i| i.pointer.hover_pos()).is_some_and(|q| near.contains(q));
+    if shown.is_empty() || !pointer_near {
+        ui.data_mut(|d| d.remove::<Rect>(at));
         return;
     }
-    let mut right = bar.left() - 8.0;
-    for c in ide.corners.clone() {
-        if !(c.shows)(ide, &ed.path) {
-            continue;
-        }
-        let w = (c.width)(ide) + 12.0;
-        let q = Rect::from_min_size(pos2(right - w, body.top() + 8.0), vec2(w, 36.0));
-        Area::new(ui.scope_id().with(("corner", w as i32)))
-            .order(Order::Middle)
-            .fixed_pos(q.min)
-            .show(ui.ctx(), |ui| {
-                widgets::popup_frame().inner_margin(4).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 2.0;
-                        (c.ui)(ui, ide, &ed.path);
-                    });
-                });
+    let counts: Option<Rect> = ui.data(|d| d.get_temp(Id::unique("problem counts")));
+    let mut right = counts.map_or(bar.left() - 8.0, |c| c.left() - 2.0);
+    let mut all: Option<Rect> = None;
+    for c in shown {
+        let w = (c.width)(ide);
+        let q = Rect::from_min_size(pos2(right - w, body.top() + 2.0), vec2(w, 24.0));
+        widgets::area(ui, ("corner", w as i32), q, |ui| {
+            ui.horizontal_centered(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                (c.ui)(ui, ide, &ed.path);
             });
-        right = q.left() - 8.0;
+        });
+        all = Some(all.map_or(q, |a| a.union(q)));
+        right = q.left() - 4.0;
+    }
+    if let Some(a) = all {
+        // The editor puts the line's ground behind them on its next frame.
+        if ui.data(|d| d.get_temp::<Rect>(at)) != Some(a) {
+            ui.ctx().request_repaint();
+        }
+        ui.data_mut(|d| d.insert_temp(at, a));
     }
 }
 

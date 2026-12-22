@@ -152,17 +152,14 @@ impl ToolWindow for Commit {
             self.busy = false;
         }
         let Some(g) = ide.git.clone() else {
-            empty(
+            if crate::widgets::empty_action(
                 ui,
                 "This project has no Git repository",
                 "Git keeps every version of your files.",
-            );
-            ui.add_space(130.0);
-            ui.vertical_centered(|ui| {
-                if button(ui, "Create Git Repository", Look::Main).clicked() {
-                    ide.run_action("git-init");
-                }
-            });
+                "Create Git Repository",
+            ) {
+                ide.run_action("git-init");
+            }
             return;
         };
         let all = ui.available_rect_before_wrap();
