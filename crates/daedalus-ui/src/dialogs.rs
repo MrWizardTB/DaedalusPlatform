@@ -886,6 +886,8 @@ pub enum Tab {
     Actions,
     Text,
     Recent,
+    /// Places the caret was at before its jumps, with their code.
+    Locations,
 }
 
 enum Found {
@@ -1046,6 +1048,23 @@ impl Search {
             Tab::Actions => self.actions(ide, 200),
             Tab::Symbols => self.symbols(ide, 500),
             Tab::Project => self.places(ide, 300),
+            Tab::Locations => ide
+                .recent_places()
+                .into_iter()
+                .filter_map(|(path, line, col, text)| {
+                    let name = path.file_name()?.to_string_lossy().into_owned();
+                    let hay = format!("{name} {}", text.trim());
+                    fuzzy(&self.what, &hay)?;
+                    let hit = Hit {
+                        path,
+                        line,
+                        start: col,
+                        end: col,
+                        text,
+                    };
+                    Some((0, Found::Hit(hit)))
+                })
+                .collect(),
             Tab::All if some => {
                 let mut l = self.files(ide, 40);
                 l.extend(self.symbols(ide, 20));
@@ -1170,6 +1189,7 @@ impl Dialog for Search {
                     (Tab::Actions, "Actions"),
                     (Tab::Text, "Text"),
                     (Tab::Recent, "Recent"),
+                    (Tab::Locations, "Locations"),
                 ]
             } else {
                 &[(Tab::Actions, "Actions")]
@@ -1253,6 +1273,10 @@ impl Dialog for Search {
                         let (t, h) = match self.tab {
                             _ if self.busy => ("Searching…", ""),
                             Tab::Text if self.what.chars().count() < 2 => ("Type at least two letters", ""),
+                            Tab::Locations if self.what.is_empty() => (
+                                "Places you jump from will be listed here",
+                                "Go to a definition, a usage or a line first",
+                            ),
                             _ if self.what.is_empty() => {
                                 ("Files you open will be listed here", "Tab goes to the next group")
                             }

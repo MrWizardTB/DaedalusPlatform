@@ -246,6 +246,14 @@ pub fn all() -> Vec<Action> {
         )
         .when(has_project),
         a("recent", "Recent Files…", "Navigate", "Ctrl+E", search(Tab::Recent)).when(has_project),
+        a(
+            "recent-locations",
+            "Recent Locations…",
+            "Navigate",
+            "Ctrl+Shift+E",
+            search(Tab::Locations),
+        )
+        .when(has_project),
         a("go-to-line", "Go to Line…", "Navigate", "Ctrl+G", |i| {
             let at = i
                 .editor()

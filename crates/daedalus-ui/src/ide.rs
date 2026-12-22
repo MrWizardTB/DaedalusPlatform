@@ -933,6 +933,38 @@ impl Ide {
         }
     }
 
+    /// Where the caret was before its last jumps, newest first, each line once;
+    /// with the code of that line, read from the open tab or else from the disk.
+    pub fn recent_places(&self) -> Vec<(PathBuf, usize, usize, String)> {
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        for (path, at) in self.back.iter().rev().chain(self.forward.iter()) {
+            let open = self.tabs.iter().find_map(|t| match &t.content {
+                Content::Editor(e) if &e.path == path => Some(&e.buffer),
+                _ => None,
+            });
+            let read;
+            let buffer = match open {
+                Some(b) => b,
+                None => {
+                    let Ok(text) = std::fs::read_to_string(path) else {
+                        continue;
+                    };
+                    read = daedalus_platform::text::Buffer::new(&text);
+                    &read
+                }
+            };
+            let (line, col) = buffer.line_col(*at);
+            if seen.insert((path.clone(), line)) {
+                out.push((path.clone(), line, col, buffer.line_text(line)));
+            }
+            if out.len() >= 50 {
+                break;
+            }
+        }
+        out
+    }
+
     pub fn go_back(&mut self, forward: bool) {
         let here = self.place();
         let (from, to) = if forward {
