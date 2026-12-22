@@ -21,6 +21,7 @@ pub mod ide;
 pub mod keys;
 pub mod markdown;
 mod picture;
+pub mod plugins;
 pub mod run;
 mod shell;
 mod splash;

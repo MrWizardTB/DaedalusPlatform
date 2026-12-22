@@ -67,6 +67,10 @@ pub fn all() -> Vec<Action> {
             i.dialogs.push(Box::new(dialogs::Folder::open(i)))
         })
         .icon("folder-open"),
+        a("plugins", "Plugins…", "Tools", "", |i| {
+            i.dialogs.push(Box::<crate::plugins::Plugins>::default())
+        })
+        .icon("plugin"),
         a("clone", "Clone Repository…", "File", "", |i| {
             i.dialogs.push(Box::new(dialogs::CloneRepo::new(i)))
         })

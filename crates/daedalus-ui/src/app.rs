@@ -39,7 +39,7 @@ struct Boot {
     splash: bool,
     step: usize,
     x: Option<Extensions>,
-    plugins: Vec<(&'static str, &'static str, &'static str)>,
+    plugins: Vec<crate::plugins::PluginInfo>,
     windows: Vec<Box<dyn ToolWindow>>,
     ide: Option<Ide>,
 }
@@ -192,8 +192,9 @@ impl Boot {
             ..Extensions::default()
         };
         for p in &self.product.plugins {
-            self.plugins.push((p.id(), p.name(), p.description()));
-            if !off.iter().any(|o| o == p.id()) {
+            let on = !off.iter().any(|o| o == p.id());
+            self.plugins.push(crate::plugins::PluginInfo::read(p.as_ref(), on));
+            if on {
                 p.register(&mut x);
             }
         }
@@ -442,11 +443,15 @@ impl Running {
             ide.memory.last = ide.project.as_ref().map(|p| p.root.clone());
             if ide.project.is_some() && !ide.close_project() {
                 ide.quit = false;
+                ide.restart = false;
                 ui.send_viewport_cmd(ViewportCommand::CancelClose);
             } else {
                 ide.remember();
                 // What a dialog still does (a clone) stops now, not with the process.
                 ide.dialogs.clear();
+                if ide.restart {
+                    crate::plugins::start_again(&ide.env, ide.memory.last.as_deref());
+                }
             }
         }
     }

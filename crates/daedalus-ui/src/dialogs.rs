@@ -2172,21 +2172,8 @@ fn runs(ui: &mut Ui, ide: &mut Ide) {
 }
 
 fn plugins(ui: &mut Ui, ide: &mut Ide) {
-    let p = theme::p();
-    ui.label(RichText::new("What this IDE is made of. A change counts from the next start.").color(p.dim));
-    for (id, name, about) in ide.plugins.clone() {
-        let mut on = !ide.settings.disabled_plugins.iter().any(|d| d == id);
-        if check(ui, &mut on, name).changed() {
-            ide.settings.disabled_plugins.retain(|d| d != id);
-            if !on {
-                ide.settings.disabled_plugins.push(id.into());
-            }
-        }
-        ui.horizontal(|ui| {
-            ui.add_space(24.0);
-            ui.add(egui::Label::new(RichText::new(about).color(p.dim)).wrap());
-        });
-    }
+    let height = (ui.ctx().content_rect().height() - 260.0).clamp(200.0, 420.0);
+    crate::plugins::page(ui, ide, height);
 }
 
 impl Settings {

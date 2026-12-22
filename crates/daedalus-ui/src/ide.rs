@@ -126,8 +126,8 @@ pub struct Ide {
     pub completers: Vec<Completer>,
     pub previews: Vec<Preview>,
     pub settings_pages: Vec<SettingsPage>,
-    /// Every plugin: id, name, description.
-    pub plugins: Vec<(&'static str, &'static str, &'static str)>,
+    /// Every plugin, and what it adds.
+    pub plugins: Vec<crate::plugins::PluginInfo>,
     pub jobs: Jobs<Ide>,
 
     pub project: Option<Project>,
@@ -177,6 +177,8 @@ pub struct Ide {
     /// A commit just ended, well or not.
     pub committed: bool,
     pub quit: bool,
+    /// Start again once the window has closed (plugins turned on or off).
+    pub restart: bool,
     /// A look for changed files is under way.
     pub watching: bool,
     /// Files in the order they were looked at.
@@ -198,7 +200,7 @@ pub struct Setup {
     pub completers: Vec<Completer>,
     pub previews: Vec<Preview>,
     pub settings_pages: Vec<SettingsPage>,
-    pub plugins: Vec<(&'static str, &'static str, &'static str)>,
+    pub plugins: Vec<crate::plugins::PluginInfo>,
 }
 
 impl Ide {
@@ -270,6 +272,7 @@ impl Ide {
             commit_message: String::new(),
             committed: false,
             quit: false,
+            restart: false,
             watching: false,
             seen: Vec::new(),
             closed: Vec::new(),

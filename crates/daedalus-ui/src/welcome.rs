@@ -32,8 +32,11 @@ pub fn show(ui: &mut Ui, ide: &mut Ide, screen: Rect) {
         ),
         |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
-            for (name, id) in [("Projects", ""), ("Shortcuts", "shortcuts")] {
-                let (r, resp) = widgets::row(ui, 32.0, id.is_empty(), name);
+            // Projects and Plugins are pages here; Shortcuts opens its window.
+            let now: &str = ui.data_mut(|d| d.get_temp(page_id()).unwrap_or(""));
+            for (name, id) in [("Projects", ""), ("Plugins", "plugins"), ("Shortcuts", "shortcuts")] {
+                let page = id.is_empty() || id == "plugins";
+                let (r, resp) = widgets::row(ui, 32.0, page && id == now, name);
                 ui.painter().text(
                     pos2(r.left() + 16.0, r.center().y),
                     Align2::LEFT_CENTER,
@@ -41,7 +44,9 @@ pub fn show(ui: &mut Ui, ide: &mut Ide, screen: Rect) {
                     theme::ui(13.0),
                     p.text,
                 );
-                if resp.clicked() && !id.is_empty() {
+                if resp.clicked() && page {
+                    ui.data_mut(|d| d.insert_temp(page_id(), id));
+                } else if resp.clicked() {
                     ide.run_action(id);
                 }
             }
@@ -55,6 +60,19 @@ pub fn show(ui: &mut Ui, ide: &mut Ide, screen: Rect) {
         }
     });
     let main = Rect::from_min_max(pos2(side.right(), screen.top()), screen.max).shrink2(vec2(40.0, 34.0));
+    if ui.data_mut(|d| d.get_temp::<&str>(page_id())) == Some("plugins") {
+        widgets::area(ui, "plugins", main, |ui| {
+            ui.label(egui::RichText::new("Plugins").font(theme::semibold(20.0)).color(p.text));
+            ui.add_space(10.0);
+            crate::plugins::page(ui, ide, main.height() - 90.0);
+            ui.label(
+                egui::RichText::new("Plugins come with the IDE. There is no marketplace yet.")
+                    .color(p.faint)
+                    .font(theme::ui(12.0)),
+            );
+        });
+        return;
+    }
     widgets::area(ui, "projects", main, |ui| {
         let empty = ide.memory.recent.is_empty();
         if empty {
@@ -198,4 +216,9 @@ fn first(ui: &mut Ui, ide: &mut Ide, main: Rect) {
             ide.run_action(action);
         }
     }
+}
+
+/// Which page of the Welcome window is shown.
+fn page_id() -> egui::Id {
+    egui::Id::unique("welcome page")
 }
