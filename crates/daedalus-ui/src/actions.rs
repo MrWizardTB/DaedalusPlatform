@@ -388,6 +388,10 @@ pub fn all() -> Vec<Action> {
             i.save_settings();
         })
         .icon("sticky"),
+        a("whitespace", "Show or Hide Whitespaces", "View", "", |i| {
+            i.settings.show_whitespace = !i.settings.show_whitespace;
+            i.save_settings();
+        }),
         a("pin-tab", "Pin or Unpin Tab", "View", "", |i| i.toggle_pin(i.active))
             .when(|i| !i.tabs.is_empty())
             .icon("pin"),

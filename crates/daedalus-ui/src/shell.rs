@@ -623,7 +623,9 @@ fn delete_branch(ide: &mut Ide, name: &str, remote: bool, server: &str, short: &
                 ide.git_run(&["push", &server, "--delete", &short], &format!("{name} is deleted"));
                 return;
             }
-            let Some(root) = ide.git.as_ref().map(|g| g.root.clone()) else { return };
+            let Some((root, cur)) = ide.git.as_ref().map(|g| (g.root.clone(), g.branch.clone())) else {
+                return;
+            };
             let (env, b, name) = (ide.env.clone(), name.clone(), name.clone());
             ide.jobs.run(
                 move || daedalus_platform::git::run(&env, &root, &["branch", "-d", &b]),
@@ -636,7 +638,7 @@ fn delete_branch(ide: &mut Ide, name: &str, remote: bool, server: &str, short: &
                             ide.dialogs.push(Box::new(crate::dialogs::Confirm {
                                 title: format!("{name} is not merged"),
                                 text: format!(
-                                    "{name} has commits that no other branch has. Deleting it loses them, unless you know their ids."
+                                    "{name} has commits that are not in {cur}. If no other branch has them, deleting it loses them."
                                 ),
                                 button: "Delete Anyway".into(),
                                 danger: true,

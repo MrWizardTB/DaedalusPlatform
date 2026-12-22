@@ -320,6 +320,9 @@ fn text_area(ui: &mut Ui, ed: &mut Editor, ide: &mut Ide, body: Rect) {
             }
         }
     }
+    if ide.settings.show_whitespace {
+        whitespace(&painter, ed, &rows, left, m.row, cw);
+    }
     squiggles(&painter, ed, &rows, left, m.row);
     if ide.settings.line_authors
         && !main.has_selection()
@@ -632,6 +635,36 @@ fn line(ui: &Ui, ed: &Editor, l: usize, y: f32, m: &Metrics) -> Line {
         galley: ui.painter().layout_job(job),
         hints: placed,
         y,
+    }
+}
+
+/// A faint dot for each space and an arrow for each tab, as WebStorm shows them.
+fn whitespace(painter: &egui::Painter, ed: &Editor, rows: &[(usize, Line)], left: f32, row: f32, cw: f32) {
+    let c = theme::mix(theme::p().editor, theme::p().faint, 0.7);
+    let clip = painter.clip_rect();
+    for (l, line) in rows {
+        let y = line.y + row / 2.0;
+        for (i, ch) in ed.buffer.line_text(*l).chars().take(MAX_LINE).enumerate() {
+            if ch != ' ' && ch != '\t' {
+                continue;
+            }
+            let (x0, x1) = (left + line.x(i, true), left + line.x(i + 1, false));
+            if x1 < clip.left() {
+                continue;
+            }
+            if x0 > clip.right() {
+                break;
+            }
+            if ch == ' ' {
+                painter.circle_filled(pos2((x0 + x1) / 2.0, y), (cw * 0.09).max(1.0), c);
+            } else {
+                let (a, b) = (x0 + cw * 0.25, (x1 - cw * 0.25).max(x0 + cw * 0.6));
+                let s = Stroke::new(1.0, c);
+                painter.hline(a..=b, y, s);
+                painter.line_segment([pos2(b - cw * 0.3, y - cw * 0.3), pos2(b, y)], s);
+                painter.line_segment([pos2(b - cw * 0.3, y + cw * 0.3), pos2(b, y)], s);
+            }
+        }
     }
 }
 
