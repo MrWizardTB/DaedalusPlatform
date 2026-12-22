@@ -3,6 +3,7 @@
 //! It knows no language and no tool by name. Everything of that kind comes
 //! from a plugin through [`ext`]; `tests/architecture.rs` checks it.
 
+pub mod clone;
 pub mod env;
 pub mod ext;
 pub mod git;

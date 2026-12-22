@@ -438,6 +438,8 @@ impl Running {
                     ide.memory.window = Some([r.width().round(), r.height().round()]);
                 }
                 ide.remember();
+                // What a dialog still does (a clone) stops now, not with the process.
+                ide.dialogs.clear();
             }
         }
     }

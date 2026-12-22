@@ -73,6 +73,9 @@ pub fn show(ui: &mut Ui, ide: &mut Ide, screen: Rect) {
                 if widgets::button(ui, "Open", widgets::Look::Plain).clicked() {
                     ide.run_action("open");
                 }
+                if widgets::button(ui, "Clone Repository", widgets::Look::Plain).clicked() {
+                    ide.run_action("clone");
+                }
             });
         });
         ui.data_mut(|d| d.insert_temp(id, words.clone()));
@@ -151,9 +154,12 @@ fn first(ui: &mut Ui, ide: &mut Ide, main: Rect) {
         theme::semibold(24.0),
         p.text,
     );
-    for (n, line) in [ide.about, "Create a new project, or open a folder you already have."]
-        .into_iter()
-        .enumerate()
+    for (n, line) in [
+        ide.about,
+        "Create a new project, open a folder you already have, or clone a repository.",
+    ]
+    .into_iter()
+    .enumerate()
     {
         ui.painter().text(
             pos2(c.x, c.y - 66.0 + n as f32 * 24.0),
@@ -164,7 +170,11 @@ fn first(ui: &mut Ui, ide: &mut Ide, main: Rect) {
         );
     }
     // Square tiles with the action under them, as in WebStorm.
-    let tiles = [("add", "New Project", "new-project"), ("folder", "Open", "open")];
+    let tiles = [
+        ("add", "New Project", "new-project"),
+        ("folder", "Open", "open"),
+        ("branch", "Clone Repository", "clone"),
+    ];
     let step = 120.0;
     let left = c.x - step * (tiles.len() as f32 - 1.0) / 2.0;
     for (n, (icon, name, action)) in tiles.into_iter().enumerate() {

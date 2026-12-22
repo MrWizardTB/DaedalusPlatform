@@ -708,6 +708,184 @@ impl Dialog for NewProject {
     }
 }
 
+// ---- clone a repository -----------------------------------------------------
+
+/// Clone Repository: an address, the folder it goes to, and Git's progress.
+pub struct CloneRepo {
+    url: String,
+    /// The folder the clone goes into.
+    dir: String,
+    /// Where new folders go: the folder follows the address until it is edited.
+    place: PathBuf,
+    follows: bool,
+    first: bool,
+    error: String,
+    running: Option<daedalus_platform::clone::Cloning>,
+}
+
+impl CloneRepo {
+    pub fn new(ide: &Ide) -> Self {
+        let place = PathBuf::from(NewProject::new(ide).place);
+        Self {
+            url: String::new(),
+            dir: place.to_string_lossy().into_owned(),
+            place,
+            follows: true,
+            first: true,
+            error: String::new(),
+            running: None,
+        }
+    }
+
+    fn start(&mut self, ide: &Ide, ctx: &egui::Context) {
+        self.error.clear();
+        let ctx = ctx.clone();
+        let into = PathBuf::from(self.dir.trim());
+        match daedalus_platform::clone::Cloning::start(&ide.env, &self.url, &into, move || ctx.request_repaint()) {
+            Ok(c) => self.running = Some(c),
+            Err(e) => {
+                self.error = e;
+                self.first = true;
+            }
+        }
+    }
+}
+
+impl Drop for CloneRepo {
+    /// Closed while it clones: it stops, and what it wrote goes.
+    fn drop(&mut self) {
+        if let Some(c) = self.running.take()
+            && !c.progress().done
+        {
+            c.cancel();
+        }
+    }
+}
+
+impl Dialog for CloneRepo {
+    fn show(&mut self, ui: &mut Ui, ide: &mut Ide) -> bool {
+        let mut go = false;
+        let mut cancel = false;
+        let mut browse = false;
+        let progress = self.running.as_ref().map(daedalus_platform::clone::Cloning::progress);
+        let busy = progress.as_ref().is_some_and(|p| !p.done);
+        let width = (ui.ctx().content_rect().width() - 32.0).min(560.0);
+        let inner = width - 40.0;
+        let keep = modal(ui, "clone", width, "Clone Repository", |ui| {
+            let p = theme::p();
+            ui.add_enabled_ui(!busy, |ui| {
+                name_label(ui, "URL");
+                let id = Id::unique("clone url");
+                focus_once(ui, id, &mut self.first);
+                let hint = "https://github.com/owner/name.git";
+                if field(ui, id, &mut self.url, hint, inner).changed() {
+                    self.error.clear();
+                    if self.follows {
+                        let name = daedalus_platform::clone::name_of(&self.url);
+                        self.dir = self.place.join(name).to_string_lossy().into_owned();
+                    }
+                }
+                ui.add_space(4.0);
+                name_label(ui, "Directory");
+                ui.horizontal(|ui| {
+                    if field(ui, Id::unique("clone dir"), &mut self.dir, "", inner - 34.0).changed() {
+                        self.follows = false;
+                        self.error.clear();
+                    }
+                    browse = icon_button(ui, "folder-open", "Choose a folder", false).clicked();
+                });
+            });
+            ui.add_space(8.0);
+            match &progress {
+                Some(pr) if !pr.done => {
+                    ui.label(
+                        RichText::new(format!("{}…", pr.step))
+                            .color(p.dim)
+                            .font(theme::ui(12.5)),
+                    );
+                    let (r, _) = ui.allocate_exact_size(vec2(inner, 4.0), Sense::hover());
+                    ui.painter().rect_filled(r, 2.0, p.line);
+                    let part = pr.part.unwrap_or(0.0);
+                    let fill = Rect::from_min_size(r.min, vec2(r.width() * part, r.height()));
+                    ui.painter().rect_filled(fill, 2.0, p.accent);
+                    ui.add_space(4.0);
+                }
+                _ => {
+                    ui.label(
+                        RichText::new("The project opens when Git is done. You can say then whether to trust it.")
+                            .color(p.faint)
+                            .font(theme::ui(12.0)),
+                    );
+                }
+            }
+            error(ui, &self.error);
+            buttons(ui, |ui| {
+                ui.add_enabled_ui(!busy && !self.url.trim().is_empty(), |ui| {
+                    go = button(ui, "Clone", Look::Main).clicked() || (entered(ui) && !busy);
+                });
+                cancel = button(ui, "Cancel", Look::Plain).clicked();
+            });
+        });
+        if cancel || !keep {
+            return false;
+        }
+        // Done: open it, as any project from elsewhere, not yet trusted.
+        if let Some(pr) = &progress
+            && pr.done
+        {
+            let c = self.running.take();
+            match &pr.error {
+                Some(e) => {
+                    self.error = e.clone();
+                    // Back to the address, to put it right.
+                    self.first = true;
+                }
+                None => {
+                    drop(c);
+                    let into = PathBuf::from(self.dir.trim());
+                    let root = into.canonicalize().unwrap_or(into);
+                    ide.open_project(&root);
+                    return false;
+                }
+            }
+        }
+        if browse {
+            let from = PathBuf::from(self.dir.trim());
+            let from = from
+                .ancestors()
+                .find(|p| p.is_dir())
+                .unwrap_or(&ide.env.home)
+                .to_path_buf();
+            let url = self.url.clone();
+            ide.dialogs.push(Box::new(Folder::new(
+                "Clone Into",
+                "Choose",
+                &from,
+                move |ide, chosen| {
+                    let mut c = Self::new(ide);
+                    c.url.clone_from(&url);
+                    c.place = PathBuf::from(chosen);
+                    let name = daedalus_platform::clone::name_of(&url);
+                    c.dir = c.place.join(name).to_string_lossy().into_owned();
+                    c.first = false;
+                    ide.dialogs.push(Box::new(c));
+                },
+            )));
+            return false;
+        }
+        if go && self.url.trim().is_empty() {
+            self.error = "Paste the address of the repository.".into();
+        } else if go {
+            let ctx = ui.ctx().clone();
+            self.start(ide, &ctx);
+        }
+        if busy {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+        }
+        true
+    }
+}
+
 // ---- run configurations -----------------------------------------------------
 
 pub struct RunConfigs {
