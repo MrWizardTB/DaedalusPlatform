@@ -6,6 +6,7 @@ use daedalus_platform::ext::Registry;
 use daedalus_platform::git::{self, Hunk};
 use daedalus_platform::syntax::{Syntax, Syntaxes, Token};
 use daedalus_platform::text::Buffer;
+use egui::emath::GuiRounding as _;
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Align2, Color32, Rect, Sense, Stroke, Ui, pos2, vec2};
 
@@ -100,7 +101,9 @@ impl DiffView {
 pub fn show(ui: &mut Ui, d: &mut DiffView, ide: &mut Ide, rect: Rect) {
     let p = theme::p();
     let size = ide.settings.font_size;
-    let row = (size * ide.settings.line_height).round();
+    // Rows of whole pixels, drawn on whole pixels, as in the editor.
+    let ppp = ui.pixels_per_point();
+    let row = (size * ide.settings.line_height * ppp).round().max(1.0) / ppp;
     ui.painter().rect_filled(rect, 0.0, p.editor);
     let bar = Rect::from_min_size(rect.min, vec2(rect.width(), 36.0));
     ui.painter().rect_filled(bar, 0.0, p.panel);
@@ -139,7 +142,8 @@ pub fn show(ui: &mut Ui, d: &mut DiffView, ide: &mut Ide, rect: Rect) {
     let view = body.height() - head;
     d.scroll.y = d.scroll.y.clamp(0.0, (d.rows.len() as f32 * row - view + row).max(0.0));
     d.scroll.x = d.scroll.x.clamp(0.0, 2000.0);
-    let mid = body.center().x.round();
+    let mid = body.center().x.round_to_pixels(ppp);
+    let shown = d.scroll.round_to_pixels(ppp);
     let first = (d.scroll.y / row) as usize;
     let last = (first + (view / row) as usize + 2).min(d.rows.len());
     for (side, half) in d.halves.iter().enumerate() {
@@ -175,7 +179,7 @@ pub fn show(ui: &mut Ui, d: &mut DiffView, ide: &mut Ide, rect: Rect) {
             _ => Vec::new(),
         };
         for (i, w) in d.rows[first..last].iter().enumerate() {
-            let y = text_area.top() + (first + i) as f32 * row - d.scroll.y;
+            let y = (text_area.top() + (first + i) as f32 * row - shown.y).round_to_pixels(ppp);
             let q = Rect::from_min_size(pos2(r.left(), y), vec2(r.width(), row));
             let (own, other) = if side == 0 { (w.0, w.1) } else { (w.1, w.0) };
             if w.2 {
@@ -197,7 +201,7 @@ pub fn show(ui: &mut Ui, d: &mut DiffView, ide: &mut Ide, rect: Rect) {
             );
             let g = painter.layout_job(colored(&half.buffer, l, &tokens, size));
             let clip = Rect::from_min_max(pos2(r.left() + numbers, text_area.top()), r.max);
-            let at = pos2(r.left() + numbers - d.scroll.x, y + (row - g.size().y) / 2.0);
+            let at = pos2(r.left() + numbers - shown.x, y + (row - g.size().y) / 2.0);
             painter.with_clip_rect(clip).galley(at, g, p.text);
         }
     }

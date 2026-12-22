@@ -75,6 +75,9 @@ pub struct Editor {
     pub syntax: Option<Syntax>,
     pub rules: Rules,
     pub scroll: Vec2,
+    /// The scroll drawn last, on whole pixels, and the exact one it was rounded from:
+    /// the next frame goes on from the exact one, so slow scrolling is not lost.
+    pub drawn: Option<(Vec2, Vec2)>,
     scroll_to: Option<Vec2>,
     /// Show the caret; in the middle if it is far away.
     pub reveal: bool,
@@ -275,6 +278,7 @@ impl Editor {
             language,
             syntax,
             scroll: Vec2::ZERO,
+            drawn: None,
             scroll_to: None,
             reveal: false,
             folded: BTreeSet::new(),

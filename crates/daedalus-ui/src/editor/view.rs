@@ -9,6 +9,7 @@ use daedalus_platform::lsp::Severity;
 use daedalus_platform::syntax::Token;
 use daedalus_platform::text::ops::{self, Motion};
 use daedalus_platform::text::{Caret, Carets};
+use egui::emath::GuiRounding as _;
 use egui::text::{CCursor, CharIndex, LayoutJob, TextFormat};
 use egui::{
     Align2, Area, Color32, CursorIcon, Event, EventFilter, Galley, Id, ImeEvent, Key, Modifiers, Order, Pos2, Rect,
@@ -119,14 +120,23 @@ fn text_area(ui: &mut Ui, ed: &mut Editor, ide: &mut Ide, body: Rect) {
     } else {
         16.0
     };
-    let gutter = numbers + 20.0;
+    // Rows of whole pixels, on whole pixels: at a zoom such as 90 %, rows of 18.9 pixels
+    // would be 18 or 19 apart, in a pattern that moves as the text scrolls, and shakes.
+    let ppp = ui.pixels_per_point();
+    let gutter = (numbers + 20.0).round_to_pixels(ppp);
     let m = Metrics {
-        row: (size * ide.settings.line_height).round(),
+        row: (size * ide.settings.line_height * ppp).round().max(1.0) / ppp,
         size,
         ligatures: ide.settings.ligatures,
         gutter,
-        text: Rect::from_min_max(pos2(body.left() + gutter, body.top() + 6.0), body.max),
+        text: Rect::from_min_max(pos2(body.left() + gutter, body.top() + 6.0), body.max).round_to_pixels(ppp),
     };
+    // Go on from where the scroll really was, if nothing moved it since it was drawn.
+    if let Some((drawn, exact)) = ed.drawn.take()
+        && ed.scroll == drawn
+    {
+        ed.scroll = exact;
+    }
     let r = ui.interact(body, id, Sense::click_and_drag());
     if ide.focus_editor {
         ide.focus_editor = false;
@@ -204,6 +214,11 @@ fn text_area(ui: &mut Ui, ed: &mut Editor, ide: &mut Ide, body: Rect) {
     }
     ed.scroll.y = ed.scroll.y.clamp(0.0, most);
     ed.scroll.x = if wrapping { 0.0 } else { ed.scroll.x.max(0.0) };
+    // Everything below is drawn from a scroll of whole pixels, so the text moves by
+    // whole pixels and never wavers between two.
+    let exact = ed.scroll;
+    ed.scroll = exact.round_to_pixels(ppp);
+    ed.drawn = Some((ed.scroll, exact));
     let first = (ed.scroll.y / m.row) as usize;
     let top = map.line_at(first).0;
     ed.top = (top, ed.scroll.y - map.row_of(top, 0) as f32 * m.row);
@@ -225,7 +240,7 @@ fn text_area(ui: &mut Ui, ed: &mut Editor, ide: &mut Ide, body: Rect) {
         .flat_map(|&l| {
             let at = map.row_of(l, 0);
             let y = m.text.top() + at as f32 * m.row - ed.scroll.y;
-            line(ui, ed, l, y.round(), &m, &map.starts(l), map.indent(l))
+            line(ui, ed, l, y.round_to_pixels(ppp), &m, &map.starts(l), map.indent(l))
                 .into_iter()
                 .enumerate()
                 .filter(move |(k, _)| (first..last).contains(&(at + k)))

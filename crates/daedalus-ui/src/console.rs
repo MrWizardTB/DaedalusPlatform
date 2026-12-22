@@ -8,6 +8,7 @@ use daedalus_platform::env::Env;
 use daedalus_platform::ext::Launch;
 use daedalus_platform::process::{Pty, PtyEvent};
 use daedalus_platform::vt::{Color, Line, Screen, Style};
+use egui::emath::GuiRounding as _;
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Color32, CursorIcon, Event, EventFilter, Key, Modifiers, Rect, Sense, Stroke, Ui, pos2, vec2};
 
@@ -202,8 +203,9 @@ impl Console {
         ui.painter().rect_filled(rect, 0.0, p.editor);
         let font = theme::mono(size);
         let cw = ui.fonts_mut(|f| f.glyph_width(&font, 'M'));
-        let row = (size * 1.42).round();
-        let inner = Rect::from_min_max(rect.min + vec2(14.0, 6.0), rect.max - vec2(10.0, 4.0));
+        let ppp = ui.pixels_per_point();
+        let row = (size * 1.42 * ppp).round().max(1.0) / ppp;
+        let inner = Rect::from_min_max(rect.min + vec2(14.0, 6.0), rect.max - vec2(10.0, 4.0)).round_to_pixels(ppp);
         let (cols, rows) = (
             ((inner.width() / cw) as usize).max(2),
             ((inner.height() / row) as usize).max(1),
