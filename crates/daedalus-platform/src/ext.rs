@@ -419,6 +419,21 @@ pub struct Generator {
     /// The arguments for a package manager (its id) that make the project named
     /// `name` in the current folder; `None` if that manager cannot run it.
     pub command: fn(manager: &str, name: &str) -> Option<Vec<String>>,
+    /// The project as the IDE writes it itself, with the framework already set up;
+    /// `None` where only the generator makes one.
+    pub starter: Option<Starter>,
+}
+
+/// A framework's project as the IDE writes it: the files, then the packages are
+/// installed. The generator stays there for whoever wants its questions.
+#[derive(Clone, Copy)]
+pub struct Starter {
+    /// What it writes, in a few words: "Express 5, a JSON route and a page".
+    pub about: &'static str,
+    /// Paths and texts, for this project and package manager.
+    pub files: fn(&ProjectInfo, manager: &str) -> Vec<(String, String)>,
+    /// Opened first.
+    pub open: &'static str,
 }
 
 /// A program that installs packages and runs generators: npm, pnpm, yarn…

@@ -28,7 +28,21 @@ pub fn modal(ui: &Ui, id: &str, width: f32, title: &str, add: impl FnOnce(&mut U
     let frame = crate::widgets::popup_frame()
         .inner_margin(Margin::same(0))
         .corner_radius(10);
-    let r = Modal::new(Id::unique(("dialog", id)))
+    let id = Id::unique(("dialog", id));
+    // Its top stays where it first opened, so a dialog whose content grows or shrinks
+    // (choosing in a list, an error line) does not jump: it only grows downwards. It
+    // first opens in the middle, as before; it moves up only to stay on the screen.
+    let screen = ui.ctx().content_rect();
+    let first: Option<f32> = ui.data(|d| d.get_temp(id.with("first height")));
+    let mut area = Modal::default_area(id);
+    if let Some(first) = first {
+        let now: f32 = ui.data(|d| d.get_temp(id.with("height"))).unwrap_or(first);
+        let middle = ((screen.height() - first) / 2.0).round();
+        let top = middle.min(screen.height() - now - 16.0).max(16.0);
+        area = area.anchor(Align2::CENTER_TOP, vec2(0.0, top));
+    }
+    let r = Modal::new(id)
+        .area(area)
         .frame(frame)
         .backdrop_color(Color32::from_black_alpha(90))
         .show(ui.ctx(), |ui| {
@@ -71,7 +85,19 @@ pub fn modal(ui: &Ui, id: &str, width: f32, title: &str, add: impl FnOnce(&mut U
                 });
             keep
         });
-    r.inner && !r.should_close()
+    let height = r.response.rect.height();
+    ui.data_mut(|d| {
+        if first.is_none() {
+            d.insert_temp(id.with("first height"), height);
+        }
+        d.insert_temp(id.with("height"), height);
+    });
+    let open = r.inner && !r.should_close();
+    if !open {
+        // Opened again, it starts in the middle once more.
+        ui.data_mut(|d| d.remove::<f32>(id.with("first height")));
+    }
+    open
 }
 
 pub fn buttons(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
@@ -725,8 +751,10 @@ pub struct NewProject {
     name: String,
     pub(crate) place: String,
     start: Start,
-    /// The package manager that runs a generator.
+    /// The package manager that runs a generator, or installs a starter's packages.
     manager: &'static str,
+    /// For a framework the IDE can set up: run its generator instead.
+    by_generator: bool,
     git: bool,
     first: bool,
     error: String,
@@ -779,6 +807,7 @@ impl NewProject {
             place: place.to_string_lossy().into_owned(),
             start: Start::Empty,
             manager,
+            by_generator: false,
             git: true,
             first: true,
             error: String::new(),
@@ -788,10 +817,21 @@ impl NewProject {
     }
 
     /// The generator's arguments, if it can run with the chosen manager.
-    fn command(&self, ide: &Ide) -> Option<(&'static str, Vec<String>)> {
+    fn generator_line(&self, ide: &Ide) -> Option<(&'static str, Vec<String>)> {
         let Start::Generator(i) = self.start else { return None };
         let g = ide.registry.generators.get(i)?;
         Some((g.name, (g.command)(self.manager, self.name.trim())?))
+    }
+
+    /// The generator, when it is the one to make the project.
+    fn command(&self, ide: &Ide) -> Option<(&'static str, Vec<String>)> {
+        self.starter(ide).is_none().then(|| self.generator_line(ide)).flatten()
+    }
+
+    /// The IDE's own setup of the framework, when it is the one to make the project.
+    fn starter(&self, ide: &Ide) -> Option<daedalus_platform::ext::Starter> {
+        let Start::Generator(i) = self.start else { return None };
+        ide.registry.generators.get(i)?.starter.filter(|_| !self.by_generator)
     }
 
     fn make(&self, ide: &mut Ide) -> Result<(), String> {
@@ -800,22 +840,22 @@ impl NewProject {
             return Err("Give the project a name without slashes.".into());
         }
         let generator = self.command(ide);
+        let starter = self.starter(ide);
         if matches!(self.start, Start::Generator(_)) {
             if !package_name_ok(name) {
-                return Err(
-                    "The generator names the package after the project: use small letters, digits and - only.".into(),
-                );
+                return Err("The package is named after the project: use small letters, digits and - only.".into());
             }
-            if generator.is_none() {
+            if generator.is_none() && starter.is_none() {
                 return Err("That package manager cannot run this generator. Choose another.".into());
             }
         }
-        let program = match &generator {
-            Some(_) => Some(ide.env.find(self.manager).ok_or_else(|| {
+        let program = if generator.is_some() || starter.is_some() {
+            Some(ide.env.find(self.manager).ok_or_else(|| {
                 let get = ide.registry.package_managers.iter().find(|m| m.id == self.manager);
                 format!("{} is not installed. {}", self.manager, get.map_or("", |m| m.get))
-            })?),
-            None => None,
+            })?)
+        } else {
+            None
         };
         let root = PathBuf::from(&self.place).join(name);
         if root.exists() && std::fs::read_dir(&root).is_ok_and(|mut d| d.next().is_some()) {
@@ -826,9 +866,14 @@ impl NewProject {
             Start::Template(i) => ide.registry.templates.get(i).cloned(),
             _ => None,
         };
-        if let Some(t) = &template {
-            let info = daedalus_platform::ext::ProjectInfo::new(name, &self.description, &self.author);
-            for (path, text) in (t.files)(&info) {
+        let info = daedalus_platform::ext::ProjectInfo::new(name, &self.description, &self.author);
+        let files = match (&template, &starter) {
+            (Some(t), _) => (t.files)(&info),
+            (None, Some(s)) => (s.files)(&info, self.manager),
+            _ => Vec::new(),
+        };
+        {
+            for (path, text) in files {
                 let to = root.join(path);
                 if let Some(d) = to.parent() {
                     std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
@@ -848,6 +893,13 @@ impl NewProject {
         if let Some(t) = template.filter(|t| !t.open.is_empty()) {
             ide.open(&root.join(t.open));
         }
+        if let (Some(s), Some(program)) = (starter, &program) {
+            ide.open(&root.join(s.open));
+            // The packages, in the Terminal, where what goes wrong can be read.
+            let launch = daedalus_platform::ext::Launch::new(program, &["install"]);
+            crate::run::generate(ide, "Install Packages", &launch, &root, false);
+            return Ok(());
+        }
         if let (Some((title, args)), Some(program)) = (generator, program) {
             let args: Vec<&str> = args.iter().map(String::as_str).collect();
             let launch = daedalus_platform::ext::Launch::new(program, &args);
@@ -856,7 +908,7 @@ impl NewProject {
         Ok(())
     }
 
-    /// The list on the left: the empty project, templates, then generators.
+    /// The list on the left: the empty project, templates, then frameworks.
     fn list(&mut self, ui: &mut Ui, ide: &Ide) {
         let p = theme::p();
         let mut item = |ui: &mut Ui, start: Start, icon: &str, name: &str| {
@@ -880,10 +932,57 @@ impl NewProject {
         }
         if !ide.registry.generators.is_empty() {
             ui.add_space(10.0);
-            ui.label(RichText::new("    Generators").color(p.faint).font(theme::ui(12.0)));
+            ui.label(RichText::new("    Frameworks").color(p.faint).font(theme::ui(12.0)));
             ui.add_space(2.0);
             for (i, g) in ide.registry.generators.iter().enumerate() {
                 item(ui, Start::Generator(i), g.icon, g.name);
+            }
+        }
+    }
+
+    /// Who makes a framework's project: Daedalus, with the framework set up, or the
+    /// framework's own generator, with its questions.
+    fn how(&mut self, ui: &mut Ui, ide: &Ide, s: daedalus_platform::ext::Starter) {
+        let p = theme::p();
+        name_label(ui, "Set up by");
+        let name = match self.start {
+            Start::Generator(i) => ide.registry.generators.get(i).map_or("", |g| g.name),
+            _ => "",
+        };
+        for (by_generator, title, about) in [
+            (false, "Daedalus".to_string(), s.about.to_string()),
+            (
+                true,
+                format!("{name}'s generator"),
+                "Runs in the Terminal and asks its own questions".to_string(),
+            ),
+        ] {
+            let on = self.by_generator == by_generator;
+            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
+            let c = pos2(r.left() + 8.0, r.center().y);
+            ui.painter()
+                .circle_stroke(c, 6.0, Stroke::new(1.0, if on { p.accent } else { p.field_edge }));
+            if on {
+                ui.painter().circle_filled(c, 3.5, p.accent);
+            }
+            crate::widgets::focus_ring(ui, &resp, r.expand(1.0), theme::R_ROW);
+            let gal = ui.painter().layout_no_wrap(title.clone(), theme::ui(13.0), p.text);
+            let w = gal.size().x;
+            ui.painter()
+                .galley(pos2(r.left() + 22.0, r.center().y - gal.size().y / 2.0), gal, p.text);
+            crate::widgets::text(
+                ui.painter(),
+                pos2(r.left() + 30.0 + w, r.center().y),
+                Align2::LEFT_CENTER,
+                &about,
+                theme::ui(12.0),
+                p.faint,
+                r.width() - w - 34.0,
+            );
+            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, &title));
+            if resp.clicked() {
+                self.by_generator = by_generator;
+                self.error.clear();
             }
         }
     }
@@ -900,7 +999,7 @@ impl NewProject {
             ui.spacing_mut().item_spacing.x = 4.0;
             for m in &ide.registry.package_managers {
                 let installed = ide.env.find(m.id).is_some();
-                let runs = (g.command)(m.id, "x").is_some();
+                let runs = self.starter(ide).is_some() || (g.command)(m.id, "x").is_some();
                 let on = self.manager == m.id;
                 let ink = if installed && runs { p.text } else { p.faint };
                 let gal = ui.painter().layout_no_wrap(m.name.into(), theme::ui(13.0), ink);
@@ -963,7 +1062,8 @@ impl Dialog for NewProject {
                 ui.add_space(12.0);
                 ui.vertical(|ui| {
                     ui.set_width(page);
-                    ui.set_min_height((ui.ctx().content_rect().height() - 250.0).clamp(140.0, 340.0));
+                    // As tall as the tallest choice: the window holds still while choosing.
+                    ui.set_min_height((ui.ctx().content_rect().height() - 250.0).clamp(140.0, 500.0));
                     name_label(ui, "Name");
                     let id = Id::unique("project name");
                     focus_once(ui, id, &mut self.first);
@@ -981,7 +1081,12 @@ impl Dialog for NewProject {
                             .color(p.faint)
                             .font(theme::ui(12.0)),
                     );
-                    if matches!(self.start, Start::Template(_)) {
+                    if let Start::Generator(i) = self.start
+                        && let Some(s) = ide.registry.generators.get(i).and_then(|g| g.starter)
+                    {
+                        self.how(ui, ide, s);
+                    }
+                    if matches!(self.start, Start::Template(_)) || self.starter(ide).is_some() {
                         name_label(ui, "Description");
                         field(
                             ui,
@@ -1005,17 +1110,25 @@ impl Dialog for NewProject {
                     if let Start::Generator(i) = self.start
                         && let Some(g) = ide.registry.generators.get(i)
                     {
-                        // The very command, as the tool's own documentation gives it.
-                        if let Some((_, args)) = self.command(ide) {
+                        // The very command, as the tool's own documentation gives it: to run
+                        // here, or to copy and run by hand.
+                        if let Some((_, args)) = self.generator_line(ide) {
                             let line = format!("{} {}", self.manager, args.join(" "));
-                            ui.add(egui::Label::new(RichText::new(line).font(theme::mono(12.0)).color(p.text)).wrap());
+                            ui.horizontal(|ui| {
+                                let ink = if self.starter(ide).is_some() { p.dim } else { p.text };
+                                ui.add(egui::Label::new(RichText::new(&line).font(theme::mono(12.0)).color(ink)).wrap());
+                                if icon_button(ui, "copy", "Copy the generator's command", false).clicked() {
+                                    ui.ctx().copy_text(line.clone());
+                                }
+                            });
                         }
-                        ui.label(
-                            RichText::new(
-                                "It runs in the Terminal, in the new folder, and asks its own questions there.",
-                            )
-                            .color(p.faint)
-                            .font(theme::ui(12.0)),
+                        let how = if self.starter(ide).is_some() {
+                            "Daedalus writes the project, then installs its packages in the Terminal. To run the generator by hand, copy its command.".to_string()
+                        } else {
+                            "It runs in the Terminal, in the new folder, and asks its own questions there.".into()
+                        };
+                        ui.add(
+                            egui::Label::new(RichText::new(how).color(p.faint).font(theme::ui(12.0))).wrap(),
                         );
                         if crate::widgets::link(ui, &format!("About {}", g.name)).clicked() {
                             ui.ctx().open_url(egui::OpenUrl::new_tab(g.site));
