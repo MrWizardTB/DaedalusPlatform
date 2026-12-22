@@ -183,7 +183,20 @@ fn text_area(ui: &mut Ui, ed: &mut Editor, ide: &mut Ide, body: Rect) {
     let (from, to) = (lines.first().copied().unwrap_or(0), lines.last().copied().unwrap_or(0));
     ed.visible = from..to + 1;
 
-    color_tokens(ed, from, to);
+    // The blocks the top of the screen is in; their first lines stay in sight.
+    let blocks: Vec<(usize, usize)> = ed
+        .outline
+        .iter()
+        .map(|i| (ed.buffer.line_col(i.range.start).0, ed.buffer.line_col(i.range.end).0))
+        .collect();
+    let sticky = if ide.settings.sticky_lines {
+        sticky_lines(&blocks, from, 3)
+    } else {
+        Vec::new()
+    };
+    // Colour them too, unless they are too far up to read cheaply.
+    let near = sticky.first().copied().filter(|s| from - s <= 400).unwrap_or(from);
+    color_tokens(ed, near, to);
     let rows: Vec<(usize, Line)> = lines
         .iter()
         .enumerate()
@@ -340,6 +353,9 @@ fn text_area(ui: &mut Ui, ed: &mut Editor, ide: &mut Ide, body: Rect) {
 
     // ---- gutter ------------------------------------------------------------
     gutter_marks(ui, ed, ide, &rows, &m, body, caret_line);
+    if !sticky.is_empty() {
+        draw_sticky(ui, ed, &sticky, &m, body, left, id);
+    }
 
     // ---- mouse -------------------------------------------------------------
     let hit = |q: Pos2| -> Option<usize> {
@@ -374,6 +390,72 @@ fn text_area(ui: &mut Ui, ed: &mut Editor, ide: &mut Ide, body: Rect) {
         popups(ui, ed, ide, q, m.row, cw, focused);
     }
     menu(&r, ed, ide);
+}
+
+/// Which blocks keep their first line at the top: those that began above the
+/// screen and still go on below the lines they cover. `blocks` are first and
+/// last lines; `top` is the first line on the screen. Outer blocks first.
+pub fn sticky_lines(blocks: &[(usize, usize)], top: usize, most: usize) -> Vec<usize> {
+    let mut out: Vec<usize> = Vec::new();
+    loop {
+        // Each sticky line hides one more line of the screen.
+        let under = top + out.len();
+        let next = blocks
+            .iter()
+            .filter(|(a, b)| *a < under && *b > under && !out.contains(a))
+            .map(|(a, _)| *a)
+            .min();
+        match next {
+            Some(a) if out.len() < most => out.push(a),
+            _ => break,
+        }
+    }
+    out.sort_unstable();
+    out
+}
+
+/// The sticky lines, over the top of the text. Clicking one goes there.
+fn draw_sticky(ui: &Ui, ed: &mut Editor, sticky: &[usize], m: &Metrics, body: Rect, left: f32, id: Id) {
+    let p = theme::p();
+    let top = body.top();
+    let band = Rect::from_min_size(
+        pos2(body.left(), top),
+        vec2(body.width(), m.text.top() - top + sticky.len() as f32 * m.row),
+    );
+    ui.painter().rect_filled(band, 0.0, p.editor);
+    let painter = ui.painter().with_clip_rect(band.intersect(ui.clip_rect()));
+    let mut go = None;
+    for (i, &l) in sticky.iter().enumerate() {
+        let y = m.text.top() + i as f32 * m.row;
+        let row = Rect::from_min_size(pos2(body.left(), y), vec2(body.width(), m.row));
+        let r = ui.interact(row, id.with(("sticky", l)), Sense::click());
+        if r.hovered() {
+            painter.rect_filled(row, 0.0, p.hover);
+            ui.set_cursor_icon(CursorIcon::PointingHand);
+        }
+        let shown = line(ui, ed, l, y, m);
+        painter.galley(
+            pos2(left, y + (m.row - shown.galley.size().y) / 2.0),
+            shown.galley.clone(),
+            p.text,
+        );
+        painter.text(
+            pos2(body.left() + m.gutter - 28.0, y + m.row / 2.0),
+            Align2::RIGHT_CENTER,
+            (l + 1).to_string(),
+            theme::mono(m.size),
+            p.line_number,
+        );
+        if r.clicked() {
+            go = Some(l);
+        }
+    }
+    ui.painter()
+        .hline(band.x_range(), band.bottom() - 0.5, Stroke::new(1.0, p.line));
+    if let Some(l) = go {
+        let at = ed.buffer.pos(l, 0);
+        ed.go_to(at);
+    }
 }
 
 fn rows_total(ed: &Editor, gone: usize) -> usize {
@@ -996,7 +1078,13 @@ fn hover(
     let shown = ed.hover.asked && (!ed.hover.text.is_empty() || !ed.problems_at(ed.hover.pos).is_empty());
     if !(inside && shown) {
         let Some((pos, q)) =
-            over.filter(|_| ed.completing.is_none() && ed.fixes.is_none() && !ui.input(|i| i.pointer.any_down()))
+            // No hint while a menu is open: it would cover the menu.
+            over.filter(|_| {
+                ed.completing.is_none()
+                    && ed.fixes.is_none()
+                    && !ui.input(|i| i.pointer.any_down())
+                    && !egui::Popup::is_any_open(ui.ctx())
+            })
         else {
             ed.hover = super::Hover::default();
             return;
@@ -1460,5 +1548,26 @@ fn find_bar(ui: &mut Ui, ed: &mut Editor, ide: &mut Ide, bar: Rect) {
     if ui.input(|i| i.key_pressed(Key::Escape)) && ui.memory(|m| m.has_focus(id) || m.has_focus(id.with("with"))) {
         ed.find.open = false;
         ide.focus_editor = true;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sticky_lines;
+
+    #[test]
+    fn the_blocks_around_the_top_stay_in_sight() {
+        // class 0..=40 { fn 5..=20 { if 8..=12 } fn 22..=39 }
+        let blocks = [(0, 40), (5, 20), (8, 12), (22, 39)];
+        assert_eq!(sticky_lines(&blocks, 0, 3), Vec::<usize>::new());
+        assert_eq!(sticky_lines(&blocks, 3, 3), [0]);
+        assert_eq!(sticky_lines(&blocks, 6, 3), [0, 5]);
+        // Two sticky lines cover lines 7 and 8, so the block begun on line 8 sticks too.
+        assert_eq!(sticky_lines(&blocks, 7, 3), [0, 5, 8]);
+        assert_eq!(sticky_lines(&blocks, 9, 3), [0, 5, 8]);
+        // Near its end a block lets go, so its last lines can be read.
+        assert_eq!(sticky_lines(&blocks, 19, 3), [0]);
+        assert_eq!(sticky_lines(&blocks, 25, 3), [0, 22]);
+        assert_eq!(sticky_lines(&blocks, 9, 1), [0]);
     }
 }

@@ -275,6 +275,16 @@ pub fn all() -> Vec<Action> {
         .editor(),
         a("usages", "Find Usages", "Navigate", "Alt+F7", code::usages).editor(),
         a("back", "-Back", "Navigate", "Ctrl+Alt+ArrowLeft", |i| i.go_back(false)).when(has_project),
+        a(
+            "last-edit",
+            "Last Edit Location",
+            "Navigate",
+            "Ctrl+Shift+Backspace",
+            |i| {
+                i.go_to_last_edit();
+            },
+        )
+        .when(|i| i.last_edit.is_some()),
         a("forward", "Forward", "Navigate", "Ctrl+Alt+ArrowRight", |i| {
             i.go_back(true)
         })
@@ -326,6 +336,12 @@ pub fn all() -> Vec<Action> {
         )
         .when(has_project),
         a("close-tab", "Close Tab", "View", "Ctrl+F4", |i| i.close_tab(i.active)).when(|i| !i.tabs.is_empty()),
+        a("zen", "Toggle Zen Mode", "View", "", |i| {
+            i.zen = !i.zen;
+            i.ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(i.zen));
+            i.focus_editor = true;
+        }),
+        a("pin-tab", "Pin or Unpin Tab", "View", "", |i| i.toggle_pin(i.active)).when(|i| !i.tabs.is_empty()),
         a("hide-windows", "Hide All Tool Windows", "View", "Ctrl+Shift+F12", |i| {
             let l = &mut i.layout;
             let any = !(l.left.is_empty() && l.right.is_empty() && l.bottom.is_empty());

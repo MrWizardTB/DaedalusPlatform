@@ -41,6 +41,17 @@ pub struct Tab {
     pub title: String,
     pub path: Option<PathBuf>,
     pub content: Content,
+    /// Pinned tabs stay at the front and are kept when others are closed.
+    pub pinned: bool,
+}
+
+/// Moves the tab at `i`, just pinned or unpinned, to the edge of the pinned
+/// ones at the front. Returns where it is now.
+pub fn pin_move<T>(tabs: &mut Vec<T>, i: usize, pinned: impl Fn(&T) -> bool) -> usize {
+    let t = tabs.remove(i);
+    let to = tabs.iter().take_while(|t| pinned(t)).count();
+    tabs.insert(to, t);
+    to
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -146,6 +157,10 @@ pub struct Ide {
     back: Vec<(PathBuf, usize)>,
     forward: Vec<(PathBuf, usize)>,
     pub focus_editor: bool,
+    /// Zen mode: the whole screen is the editor, nothing else is shown.
+    pub zen: bool,
+    /// Where text was last changed, for Last Edit Location.
+    pub last_edit: Option<(PathBuf, usize)>,
     pub commit_message: String,
     /// A commit just ended, well or not.
     pub committed: bool,
@@ -231,6 +246,8 @@ impl Ide {
             back: Vec::new(),
             forward: Vec::new(),
             focus_editor: false,
+            zen: false,
+            last_edit: None,
             commit_message: String::new(),
             committed: false,
             quit: false,
@@ -272,9 +289,12 @@ impl Ide {
     pub fn remember(&mut self) {
         if let Some(root) = self.project.as_ref().map(|p| p.root.clone()) {
             let mut carets = std::collections::BTreeMap::new();
-            let mut open = Vec::new();
+            let (mut open, mut pinned) = (Vec::new(), Vec::new());
             for t in &self.tabs {
                 if let (Some(p), Content::Editor(e)) = (&t.path, &t.content) {
+                    if t.pinned {
+                        pinned.push(p.clone());
+                    }
                     open.push(p.clone());
                     carets.insert(p.to_string_lossy().into_owned(), e.carets.primary().head);
                 }
@@ -292,6 +312,7 @@ impl Ide {
             let (expanded, bookmarks) = (self.expanded.clone(), self.bookmarks.clone());
             let m = self.memory.project(&root);
             m.open = open;
+            m.pinned = pinned;
             m.active = active;
             m.carets = carets;
             m.expanded = expanded;
@@ -365,6 +386,9 @@ impl Ide {
             let at = m.carets.get(&*p.to_string_lossy()).copied();
             if let (Some(at), Some(e)) = (at, self.editor_mut()) {
                 e.go_to(at);
+            }
+            if m.pinned.contains(p) {
+                self.toggle_pin(self.active);
             }
         }
         if let Some(i) = self.tabs.iter().position(|t| t.path.is_some() && t.path == m.active) {
@@ -553,10 +577,11 @@ impl Ide {
     pub fn add_tab(&mut self, title: String, path: Option<PathBuf>, content: Content) {
         let id = self.next_id;
         self.next_id += 1;
+        let first_free = self.tabs.iter().take_while(|t| t.pinned).count();
         let at = if self.tabs.is_empty() {
             0
         } else {
-            (self.active + 1).min(self.tabs.len())
+            (self.active + 1).min(self.tabs.len()).max(first_free)
         };
         self.tabs.insert(
             at,
@@ -565,9 +590,37 @@ impl Ide {
                 title,
                 path,
                 content,
+                pinned: false,
             },
         );
         self.active = at;
+    }
+
+    /// Goes back to where text was last changed.
+    pub fn go_to_last_edit(&mut self) {
+        let Some((path, at)) = self.last_edit.clone() else {
+            return;
+        };
+        if !path.is_file() {
+            return;
+        }
+        self.open(&path);
+        if let Some(e) = self.editor_mut() {
+            e.go_to(at.min(e.buffer.rope().len_chars()));
+        }
+        self.focus_editor = true;
+    }
+
+    /// Pins or unpins a tab; the tab shown stays shown.
+    pub fn toggle_pin(&mut self, i: usize) {
+        let Some(t) = self.tabs.get_mut(i) else { return };
+        t.pinned = !t.pinned;
+        let shown = self.tabs.get(self.active).map(|t| t.id);
+        pin_move(&mut self.tabs, i, |t| t.pinned);
+        if let Some(i) = self.tabs.iter().position(|t| Some(t.id) == shown) {
+            self.active = i;
+        }
+        self.remember();
     }
 
     /// Opens a file at a line and column (from 0).
@@ -997,5 +1050,22 @@ impl Ide {
             Some(git::Kind::Untracked | git::Kind::Conflict) => p.red,
             _ => p.text,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pin_move;
+
+    #[test]
+    fn pinned_tabs_stay_together_at_the_front() {
+        // (name, pinned)
+        let mut tabs = vec![("a", true), ("b", false), ("c", false), ("d", false)];
+        tabs[2].1 = true;
+        assert_eq!(pin_move(&mut tabs, 2, |t| t.1), 1);
+        assert_eq!(tabs, [("a", true), ("c", true), ("b", false), ("d", false)]);
+        tabs[0].1 = false;
+        assert_eq!(pin_move(&mut tabs, 0, |t| t.1), 1);
+        assert_eq!(tabs, [("c", true), ("a", false), ("b", false), ("d", false)]);
     }
 }

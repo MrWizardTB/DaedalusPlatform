@@ -1503,6 +1503,11 @@ fn editor(ui: &mut Ui, ide: &mut Ide) {
     ui.add_space(4.0);
     check(ui, &mut s.line_numbers, "Line numbers");
     check(ui, &mut s.indent_guides, "Lines that show the indentation");
+    check(
+        ui,
+        &mut s.sticky_lines,
+        "Keep the first line of a function in sight while scrolling",
+    );
     check(ui, &mut s.inlay_hints, "Types and parameter names in the code");
     check(
         ui,

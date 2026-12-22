@@ -18,6 +18,10 @@ pub const HEAD: f32 = 38.0;
 
 pub fn show(ui: &mut Ui, ide: &mut Ide, windows: &mut [Box<dyn ToolWindow>], screen: Rect) {
     let p = theme::p();
+    if ide.zen {
+        zen(ui, ide, screen);
+        return;
+    }
     ui.painter().rect_filled(screen, 0.0, p.panel);
     let line = Stroke::new(1.0, p.line);
     let bar = Rect::from_min_max(screen.min, pos2(screen.right(), screen.top() + BAR));
@@ -73,6 +77,25 @@ pub fn show(ui: &mut Ui, ide: &mut Ide, windows: &mut [Box<dyn ToolWindow>], scr
         widgets::splitter(ui, "right", s, true, false, &mut ide.layout.right_size, 200.0..=most);
     }
     widgets::area(ui, "work", work, |ui| editors(ui, ide, work));
+    files_dropped(ui, ide);
+}
+
+/// Zen mode: only the code, in a calm column in the middle of the screen.
+fn zen(ui: &mut Ui, ide: &mut Ide, screen: Rect) {
+    let p = theme::p();
+    ui.painter().rect_filled(screen, 0.0, p.editor);
+    let work = Rect::from_center_size(screen.center(), vec2(screen.width().min(1080.0), screen.height()))
+        .shrink2(vec2(0.0, 28.0));
+    widgets::area(ui, "work", work, |ui| editors(ui, ide, work));
+    // The way out is always in sight, quietly.
+    let out = Rect::from_min_size(pos2(screen.right() - 150.0, screen.top() + 4.0), vec2(142.0, 22.0));
+    widgets::area(ui, "zen out", out, |ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if widgets::link(ui, "Exit Zen Mode").clicked() {
+                ide.run_action("zen");
+            }
+        });
+    });
     files_dropped(ui, ide);
 }
 
@@ -607,14 +630,16 @@ fn editors(ui: &mut Ui, ide: &mut Ide, rect: Rect) {
         nothing_open(ui, ide, rect);
         return;
     }
-    let head = Rect::from_min_size(rect.min, vec2(rect.width(), HEAD));
-    ui.painter().rect_filled(head, 0.0, p.editor);
-    ui.painter().hline(
-        head.x_range(),
-        head.bottom() - 0.5,
-        Stroke::new(1.0, if p.dark { p.panel } else { p.line }),
-    );
-    widgets::area(ui, "tabs", head, |ui| tabs(ui, ide, head));
+    let head = Rect::from_min_size(rect.min, vec2(rect.width(), if ide.zen { 0.0 } else { HEAD }));
+    if !ide.zen {
+        ui.painter().rect_filled(head, 0.0, p.editor);
+        ui.painter().hline(
+            head.x_range(),
+            head.bottom() - 0.5,
+            Stroke::new(1.0, if p.dark { p.panel } else { p.line }),
+        );
+        widgets::area(ui, "tabs", head, |ui| tabs(ui, ide, head));
+    }
     let mut body = Rect::from_min_max(head.left_bottom(), rect.max);
     if !ide.trusted {
         let bar = Rect::from_min_size(body.min, vec2(body.width(), 34.0));
@@ -634,7 +659,13 @@ fn editors(ui: &mut Ui, ide: &mut Ide, rect: Rect) {
     let id = ide.tabs[at].id;
     let mut content = std::mem::replace(&mut ide.tabs[at].content, Content::Away);
     widgets::area(ui, ("tab", id), body, |ui| match &mut content {
-        Content::Editor(e) => editor::show(ui, e, ide, body),
+        Content::Editor(e) => {
+            let before = e.buffer.version();
+            editor::show(ui, e, ide, body);
+            if e.buffer.version() != before {
+                ide.last_edit = Some((e.path.clone(), e.carets.primary().head));
+            }
+        }
         Content::Diff(d) => diff::show(ui, d, ide, body),
         Content::Picture(p) => p.show(ui, body),
         Content::Message(m) => widgets::empty(ui, m, ""),
@@ -650,6 +681,7 @@ fn tabs(ui: &mut Ui, ide: &mut Ide, head: Rect) {
     let mut close = None;
     let mut choose = None;
     let mut swap = None;
+    let mut pin = None;
     let room = Rect::from_min_max(head.min, pos2(head.right() - 104.0, head.bottom()));
     widgets::area(ui, "row", room, |ui| {
         egui::ScrollArea::horizontal()
@@ -698,7 +730,11 @@ fn tabs(ui: &mut Ui, ide: &mut Ide, head: Rect) {
                         if c.hovered() {
                             ui.painter().rect_filled(x, 4.0, p.pressed);
                         }
-                        if dirty && !c.hovered() {
+                        if t.pinned {
+                            // A pinned tab shows its pin; clicking it unpins.
+                            let ink = if dirty && !c.hovered() { p.text } else { p.dim };
+                            icons::mono(ui.painter(), "pin", x.center(), 14.0, ink);
+                        } else if dirty && !c.hovered() {
                             ui.painter().circle_filled(x.center(), 3.5, p.dim);
                         } else if on || resp.hovered() || c.hovered() {
                             icons::mono(ui.painter(), "close", x.center(), 12.0, p.dim);
@@ -710,13 +746,17 @@ fn tabs(ui: &mut Ui, ide: &mut Ide, head: Rect) {
                         if resp.dragged()
                             && let Some(q) = resp.interact_pointer_pos()
                         {
-                            if q.x < r.left() && i > 0 {
+                            // Tabs move only among their own kind: pinned or not.
+                            let same = |o: usize| ide.tabs[o].pinned == t.pinned;
+                            if q.x < r.left() && i > 0 && same(i - 1) {
                                 swap = Some((i, i - 1));
-                            } else if q.x > r.right() && i + 1 < titles.len() {
+                            } else if q.x > r.right() && i + 1 < titles.len() && same(i + 1) {
                                 swap = Some((i, i + 1));
                             }
                         }
-                        if c.clicked() || resp.middle_clicked() {
+                        if c.clicked() && t.pinned {
+                            pin = Some(i);
+                        } else if c.clicked() || resp.middle_clicked() {
                             close = Some(vec![i]);
                         } else if resp.clicked() || resp.drag_started() {
                             choose = Some(i);
@@ -726,11 +766,13 @@ fn tabs(ui: &mut Ui, ide: &mut Ide, head: Rect) {
                             c.context_menu(|ui| {
                                 ui.spacing_mut().item_spacing.y = 0.0;
                                 let n = titles.len();
+                                // Closing many keeps the pinned ones.
+                                let loose = |o: &usize| !ide.tabs[*o].pinned;
                                 for (name, which) in [
                                     ("Close", vec![i]),
-                                    ("Close Others", (0..n).filter(|o| *o != i).collect()),
-                                    ("Close to the Right", (i + 1..n).collect()),
-                                    ("Close All", (0..n).collect()),
+                                    ("Close Others", (0..n).filter(|o| *o != i).filter(loose).collect()),
+                                    ("Close to the Right", (i + 1..n).filter(loose).collect()),
+                                    ("Close All", (0..n).filter(loose).collect()),
                                 ] {
                                     if widgets::menu_item(ui, "", name, "", !which.is_empty()).clicked() {
                                         close = Some(which);
@@ -738,6 +780,11 @@ fn tabs(ui: &mut Ui, ide: &mut Ide, head: Rect) {
                                     }
                                 }
                                 widgets::menu_line(ui);
+                                let name = if t.pinned { "Unpin Tab" } else { "Pin Tab" };
+                                if widgets::menu_item(ui, "pin", name, "", true).clicked() {
+                                    pin = Some(i);
+                                    ui.close();
+                                }
                                 if widgets::menu_item(ui, "copy", "Copy Path", "", true).clicked() {
                                     ui.copy_text(path.to_string_lossy().into_owned());
                                     ui.close();
@@ -748,7 +795,9 @@ fn tabs(ui: &mut Ui, ide: &mut Ide, head: Rect) {
                 });
             });
     });
-    if let Some((a, b)) = swap {
+    if let Some(i) = pin {
+        ide.toggle_pin(i);
+    } else if let Some((a, b)) = swap {
         ide.tabs.swap(a, b);
         ide.active = b;
     } else if let Some(i) = choose {

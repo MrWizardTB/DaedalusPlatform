@@ -28,6 +28,8 @@ pub struct Settings {
     pub line_height: f32,
     pub line_numbers: bool,
     pub indent_guides: bool,
+    /// The first lines of the blocks the screen is in stay at its top.
+    pub sticky_lines: bool,
     pub inlay_hints: bool,
     /// Who wrote the line of the caret, and when.
     pub line_authors: bool,
@@ -55,6 +57,7 @@ impl Default for Settings {
             line_height: 1.6,
             line_numbers: true,
             indent_guides: true,
+            sticky_lines: true,
             inlay_hints: true,
             line_authors: true,
             format_on_save: false,
@@ -85,6 +88,8 @@ pub struct Memory {
 #[serde(default)]
 pub struct ProjectMemory {
     pub open: Vec<PathBuf>,
+    /// Open files whose tabs are pinned.
+    pub pinned: Vec<PathBuf>,
     pub active: Option<PathBuf>,
     pub carets: BTreeMap<String, usize>,
     pub expanded: Vec<PathBuf>,
