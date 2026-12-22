@@ -547,13 +547,36 @@ impl Dialog for Folder {
     }
 }
 
+/// What New Project makes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Start {
+    /// A folder and nothing else.
+    Empty,
+    /// One of the registry's templates, by index.
+    Template(usize),
+    /// One of the generators, by index: it runs in the Terminal.
+    Generator(usize),
+}
+
 pub struct NewProject {
     name: String,
-    place: String,
-    template: usize,
+    pub(crate) place: String,
+    start: Start,
+    /// The package manager that runs a generator.
+    manager: &'static str,
     git: bool,
     first: bool,
     error: String,
+}
+
+/// May a package be called this? Generators name the project after its folder.
+fn package_name_ok(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 214
+        && !name.starts_with(['.', '_', '-'])
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "-_.".contains(c))
 }
 
 impl NewProject {
@@ -571,14 +594,29 @@ impl NewProject {
             name = format!("my-project-{n}");
             n += 1;
         }
+        let manager = ide
+            .registry
+            .package_managers
+            .iter()
+            .find(|m| ide.env.find(m.id).is_some())
+            .or(ide.registry.package_managers.first())
+            .map_or("", |m| m.id);
         Self {
             name,
             place: place.to_string_lossy().into_owned(),
-            template: 0,
+            start: Start::Empty,
+            manager,
             git: true,
             first: true,
             error: String::new(),
         }
+    }
+
+    /// The generator's arguments, if it can run with the chosen manager.
+    fn command(&self, ide: &Ide) -> Option<(&'static str, Vec<String>)> {
+        let Start::Generator(i) = self.start else { return None };
+        let g = ide.registry.generators.get(i)?;
+        Some((g.name, (g.command)(self.manager, self.name.trim())?))
     }
 
     fn make(&self, ide: &mut Ide) -> Result<(), String> {
@@ -586,12 +624,33 @@ impl NewProject {
         if name.is_empty() || name.contains(['/', '\\']) || name.starts_with('.') {
             return Err("Give the project a name without slashes.".into());
         }
+        let generator = self.command(ide);
+        if matches!(self.start, Start::Generator(_)) {
+            if !package_name_ok(name) {
+                return Err(
+                    "The generator names the package after the project: use small letters, digits and - only.".into(),
+                );
+            }
+            if generator.is_none() {
+                return Err("That package manager cannot run this generator. Choose another.".into());
+            }
+        }
+        let program = match &generator {
+            Some(_) => Some(ide.env.find(self.manager).ok_or_else(|| {
+                let get = ide.registry.package_managers.iter().find(|m| m.id == self.manager);
+                format!("{} is not installed. {}", self.manager, get.map_or("", |m| m.get))
+            })?),
+            None => None,
+        };
         let root = PathBuf::from(&self.place).join(name);
         if root.exists() && std::fs::read_dir(&root).is_ok_and(|mut d| d.next().is_some()) {
             return Err("There is already something in that folder.".into());
         }
         std::fs::create_dir_all(&root).map_err(|e| format!("{}: {e}", root.display()))?;
-        let template = ide.registry.templates.get(self.template).cloned();
+        let template = match self.start {
+            Start::Template(i) => ide.registry.templates.get(i).cloned(),
+            _ => None,
+        };
         if let Some(t) = &template {
             for (path, text) in (t.files)(name) {
                 let to = root.join(path);
@@ -601,18 +660,110 @@ impl NewProject {
                 project::write_file(&to, &text)?;
             }
         }
-        if self.git {
+        // A generator wants the folder empty: Git comes after it, if it made a project.
+        if self.git && generator.is_none() {
             let env = ide.env.clone();
             daedalus_platform::git::run(&env, &root, &["init", "-b", "main"]).ok();
         }
-        // The user's own new files: nothing to be afraid of.
+        // The user's own new project: nothing to be afraid of.
         let root = root.canonicalize().map_err(|e| e.to_string())?;
         ide.memory.project(&root).trusted = true;
         ide.open_project(&root);
         if let Some(t) = template.filter(|t| !t.open.is_empty()) {
             ide.open(&root.join(t.open));
         }
+        if let (Some((title, args)), Some(program)) = (generator, program) {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            let launch = daedalus_platform::ext::Launch::new(program, &args);
+            crate::run::generate(ide, title, &launch, &root, self.git);
+        }
         Ok(())
+    }
+
+    /// The list on the left: the empty project, templates, then generators.
+    fn list(&mut self, ui: &mut Ui, ide: &Ide) {
+        let p = theme::p();
+        let mut item = |ui: &mut Ui, start: Start, icon: &str, name: &str| {
+            let (r, resp) = row(ui, 32.0, self.start == start, name);
+            icons::color(ui.painter(), icon, pos2(r.left() + 24.0, r.center().y), 18.0, p.dim);
+            ui.painter().text(
+                pos2(r.left() + 42.0, r.center().y),
+                Align2::LEFT_CENTER,
+                name,
+                theme::ui(13.0),
+                p.text,
+            );
+            if resp.clicked() {
+                self.start = start;
+                self.error.clear();
+            }
+        };
+        item(ui, Start::Empty, "folder", "Empty Project");
+        for (i, t) in ide.registry.templates.iter().enumerate() {
+            item(ui, Start::Template(i), t.icon, t.name);
+        }
+        if !ide.registry.generators.is_empty() {
+            ui.add_space(10.0);
+            ui.label(RichText::new("    Generators").color(p.faint).font(theme::ui(12.0)));
+            ui.add_space(2.0);
+            for (i, g) in ide.registry.generators.iter().enumerate() {
+                item(ui, Start::Generator(i), g.icon, g.name);
+            }
+        }
+    }
+
+    /// The package managers: the ones not installed, or that cannot run this generator, say why.
+    fn managers(&mut self, ui: &mut Ui, ide: &Ide) {
+        let p = theme::p();
+        let Start::Generator(i) = self.start else { return };
+        let Some(g) = ide.registry.generators.get(i) else {
+            return;
+        };
+        name_label(ui, "Package manager");
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            for m in &ide.registry.package_managers {
+                let installed = ide.env.find(m.id).is_some();
+                let runs = (g.command)(m.id, "x").is_some();
+                let on = self.manager == m.id;
+                let ink = if installed && runs { p.text } else { p.faint };
+                let gal = ui.painter().layout_no_wrap(m.name.into(), theme::ui(13.0), ink);
+                let sense = if installed && runs {
+                    Sense::click()
+                } else {
+                    Sense::hover()
+                };
+                let (r, resp) = ui.allocate_exact_size(vec2(gal.size().x + 26.0, 28.0), sense);
+                let edge = if on {
+                    Stroke::new(1.5, p.accent)
+                } else {
+                    Stroke::new(1.0, p.field_edge)
+                };
+                let fill = if on {
+                    p.selected
+                } else if resp.hovered() && installed && runs {
+                    p.hover
+                } else {
+                    Color32::TRANSPARENT
+                };
+                ui.painter()
+                    .rect(r, theme::R_PILL, fill, edge, egui::StrokeKind::Inside);
+                crate::widgets::focus_ring(ui, &resp, r.expand(3.0), theme::R_PILL);
+                ui.painter().galley(r.center() - gal.size() / 2.0, gal, ink);
+                resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, installed && runs, on, m.name));
+                let resp = if !installed {
+                    resp.on_hover_text(format!("{} is not installed. {}", m.name, m.get))
+                } else if !runs {
+                    resp.on_hover_text(format!("{} cannot run {}. Choose another.", m.name, g.name))
+                } else {
+                    resp
+                };
+                if resp.clicked() {
+                    self.manager = m.id;
+                    self.error.clear();
+                }
+            }
+        });
     }
 }
 
@@ -621,37 +772,22 @@ impl Dialog for NewProject {
         let mut done = false;
         let mut browse = false;
         // The page takes the width there is beside the list.
-        let width = (ui.ctx().content_rect().width() - 32.0).min(680.0);
-        let page = (width - 40.0 - 250.0 - 12.0 - 8.0).max(200.0);
+        let width = (ui.ctx().content_rect().width() - 32.0).min(720.0);
+        let page = (width - 40.0 - 230.0 - 12.0 - 8.0).max(200.0);
         let keep = modal(ui, "new project", width, "New Project", |ui| {
             let p = theme::p();
             ui.horizontal_top(|ui| {
                 ui.vertical(|ui| {
-                    ui.set_width(250.0);
+                    ui.set_width(230.0);
                     ui.spacing_mut().item_spacing.y = 1.0;
                     let short = (ui.ctx().content_rect().height() - 230.0).clamp(140.0, 460.0);
                     let list = ScrollArea::vertical().id_salt("starters").max_height(short);
-                    list.show(ui, |ui| {
-                        for (i, t) in ide.registry.templates.iter().enumerate() {
-                            let (r, resp) = row(ui, 32.0, i == self.template, t.name);
-                            icons::color(ui.painter(), t.icon, pos2(r.left() + 24.0, r.center().y), 18.0, p.dim);
-                            ui.painter().text(
-                                pos2(r.left() + 42.0, r.center().y),
-                                Align2::LEFT_CENTER,
-                                t.name,
-                                theme::ui(13.0),
-                                p.text,
-                            );
-                            if resp.clicked() {
-                                self.template = i;
-                            }
-                        }
-                    });
+                    list.show(ui, |ui| self.list(ui, ide));
                 });
                 ui.add_space(12.0);
                 ui.vertical(|ui| {
                     ui.set_width(page);
-                    ui.set_min_height((ui.ctx().content_rect().height() - 250.0).clamp(140.0, 300.0));
+                    ui.set_min_height((ui.ctx().content_rect().height() - 250.0).clamp(140.0, 340.0));
                     name_label(ui, "Name");
                     let id = Id::unique("project name");
                     focus_once(ui, id, &mut self.first);
@@ -669,10 +805,33 @@ impl Dialog for NewProject {
                             .color(p.faint)
                             .font(theme::ui(12.0)),
                     );
+                    self.managers(ui, ide);
                     check(ui, &mut self.git, "Create Git repository");
-                    if let Some(t) = ide.registry.templates.get(self.template) {
-                        ui.add_space(6.0);
-                        ui.add(egui::Label::new(RichText::new(t.description).color(p.dim)).wrap());
+                    ui.add_space(6.0);
+                    let about = match self.start {
+                        Start::Empty => "A folder and nothing else.",
+                        Start::Template(i) => ide.registry.templates.get(i).map_or("", |t| t.description),
+                        Start::Generator(i) => ide.registry.generators.get(i).map_or("", |g| g.description),
+                    };
+                    ui.add(egui::Label::new(RichText::new(about).color(p.dim)).wrap());
+                    if let Start::Generator(i) = self.start
+                        && let Some(g) = ide.registry.generators.get(i)
+                    {
+                        // The very command, as the tool's own documentation gives it.
+                        if let Some((_, args)) = self.command(ide) {
+                            let line = format!("{} {}", self.manager, args.join(" "));
+                            ui.add(egui::Label::new(RichText::new(line).font(theme::mono(12.0)).color(p.text)).wrap());
+                        }
+                        ui.label(
+                            RichText::new(
+                                "It runs in the Terminal, in the new folder, and asks its own questions there.",
+                            )
+                            .color(p.faint)
+                            .font(theme::ui(12.0)),
+                        );
+                        if crate::widgets::link(ui, &format!("About {}", g.name)).clicked() {
+                            ui.ctx().open_url(egui::OpenUrl::new_tab(g.site));
+                        }
                     }
                     error(ui, &self.error);
                 });
@@ -689,11 +848,11 @@ impl Dialog for NewProject {
                 .unwrap_or(&ide.env.home)
                 .to_path_buf();
             // This dialog comes back with the chosen folder.
-            let (name, template, git) = (self.name.clone(), self.template, self.git);
+            let (name, start, manager, git) = (self.name.clone(), self.start, self.manager, self.git);
             ide.dialogs
                 .push(Box::new(Folder::new("Location", "Choose", &from, move |ide, p| {
                     let mut n = Self::new(ide);
-                    (n.name, n.place, n.template, n.git) = (name.clone(), p.into(), template, git);
+                    (n.name, n.place, n.start, n.manager, n.git) = (name.clone(), p.into(), start, manager, git);
                     ide.dialogs.push(Box::new(n));
                 })));
             return false;

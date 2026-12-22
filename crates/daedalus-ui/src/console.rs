@@ -38,6 +38,10 @@ pub struct Console {
     /// Whole lines, for a debugger that waits for one.
     pub lines: Option<std::sync::mpsc::Sender<String>>,
     rest: String,
+    /// Stays in the Terminal when it ended, and says how: a generator's last words.
+    pub keep: bool,
+    /// A folder to make a Git repository in when it ends, if a project was made there.
+    pub then_git: Option<PathBuf>,
 }
 
 /// Something in the output that can be opened.
@@ -95,6 +99,8 @@ impl Console {
             focus: true,
             lines: None,
             rest: String::new(),
+            keep: false,
+            then_git: None,
         }
     }
 

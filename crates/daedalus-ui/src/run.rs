@@ -218,6 +218,20 @@ pub fn new_shell(ide: &mut Ide, dir: Option<PathBuf>) {
     ide.runs.shell = ide.runs.shells.len() - 1;
 }
 
+/// Runs a generator in its own Terminal tab, in the project's new folder. The tab
+/// stays when it ends; then Git, if it was asked for and a project was made.
+pub fn generate(ide: &mut Ide, title: &str, launch: &Launch, dir: &Path, git: bool) {
+    let id = ide.runs.id();
+    let mut c = Console::start(id, title, &ide.env, launch, dir, &ide.ctx);
+    c.keep = true;
+    c.then_git = git.then(|| dir.to_path_buf());
+    c.screen.print(&format!("\x1b[2m{}\x1b[0m\n", launch.text()));
+    ide.runs.shells.push(c);
+    ide.runs.shell = ide.runs.shells.len() - 1;
+    ide.show_window("terminal");
+    ide.layout.focus = "terminal";
+}
+
 pub fn tick(ide: &mut Ide) {
     let mut ended = Vec::new();
     for r in &mut ide.runs.list {
@@ -246,9 +260,34 @@ pub fn tick(ide: &mut Ide) {
             );
         }
     }
-    // A shell that ended closes its tab.
+    // A shell that ended closes its tab; a generator's stays, and says how it ended.
     let before = ide.runs.shells.len();
-    ide.runs.shells.retain_mut(|c| !c.tick());
+    let mut made = Vec::new();
+    ide.runs.shells.retain_mut(|c| {
+        if !c.tick() {
+            return true;
+        }
+        if !c.keep {
+            return false;
+        }
+        let how = match c.ended.flatten() {
+            Some(0) => "\n\x1b[2mFinished with exit code 0\x1b[0m\n".to_string(),
+            Some(n) => format!("\n\x1b[31mFinished with exit code {n}\x1b[0m\n"),
+            None => "\n\x1b[2mEnded\x1b[0m\n".to_string(),
+        };
+        c.screen.print(&how);
+        made.extend(c.then_git.take());
+        true
+    });
+    for dir in made {
+        // Only where it made a project: a generator that stopped at its first
+        // question leaves the folder as it was.
+        if dir.join("package.json").exists() && !dir.join(".git").exists() {
+            let env = ide.env.clone();
+            daedalus_platform::git::run(&env, &dir, &["init", "-b", "main"]).ok();
+        }
+        files = true;
+    }
     if ide.runs.shells.len() != before {
         ide.runs.shell = ide.runs.shell.min(ide.runs.shells.len().saturating_sub(1));
         if ide.runs.shells.is_empty() && ide.layout.bottom == "terminal" {

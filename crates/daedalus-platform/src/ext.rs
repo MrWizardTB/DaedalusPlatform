@@ -319,6 +319,29 @@ pub struct Template {
     pub open: &'static str,
 }
 
+/// A program that makes a new project, such as `npm create vite`. It runs in the
+/// Terminal, in the new and empty project folder, and asks its own questions.
+pub struct Generator {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub description: &'static str,
+    pub icon: &'static str,
+    /// Where to read about it.
+    pub site: &'static str,
+    /// The arguments for a package manager (its id) that make the project named
+    /// `name` in the current folder; `None` if that manager cannot run it.
+    pub command: fn(manager: &str, name: &str) -> Option<Vec<String>>,
+}
+
+/// A program that installs packages and runs generators: npm, pnpm, yarn…
+pub struct PackageManager {
+    /// Also the program's name.
+    pub id: &'static str,
+    pub name: &'static str,
+    /// How to get it, when it is not installed.
+    pub get: &'static str,
+}
+
 /// Everything the plugins added.
 #[derive(Default)]
 pub struct Registry {
@@ -328,6 +351,8 @@ pub struct Registry {
     pub formatters: Vec<Formatter>,
     pub run_types: Vec<Arc<dyn RunType>>,
     pub templates: Vec<Template>,
+    pub generators: Vec<Generator>,
+    pub package_managers: Vec<PackageManager>,
     /// Folders that are built or downloaded, never written by hand.
     pub generated_dirs: Vec<&'static str>,
 }

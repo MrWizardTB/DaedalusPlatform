@@ -115,18 +115,28 @@ impl Env {
         }
     }
 
+    /// The PATH programs are given: the user's, then the Node.js (node, npm, npx)
+    /// that comes with the IDE, so a computer without Node.js can still use it.
     pub fn path_var(&self) -> std::ffi::OsString {
-        std::env::join_paths(&self.path).unwrap_or_default()
+        std::env::join_paths(self.search_path()).unwrap_or_default()
     }
 
-    /// A program on the PATH. Never one from the current folder.
+    fn search_path(&self) -> Vec<PathBuf> {
+        let mut all = self.path.clone();
+        if let Some(node) = self.bundled("node").filter(|d| d.is_dir() && !all.contains(d)) {
+            all.push(node);
+        }
+        all
+    }
+
+    /// A program on the PATH, or the IDE's own last. Never one from the current folder.
     pub fn find(&self, name: &str) -> Option<PathBuf> {
         let names: Vec<String> = if cfg!(windows) {
             ["exe", "cmd", "bat"].iter().map(|e| format!("{name}.{e}")).collect()
         } else {
             vec![name.to_string()]
         };
-        self.path
+        self.search_path()
             .iter()
             .filter(|p| p.is_absolute())
             .flat_map(|p| names.iter().map(move |n| p.join(n)))
