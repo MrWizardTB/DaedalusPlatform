@@ -6,6 +6,7 @@
 # CONFIG=folder copies its files into the IDE's settings folder (saved connections and such).
 # NOCURSOR=1 leaves the mouse pointer out of the pictures (for the product's pictures).
 # WM=xfwm4 (or metacity) runs a window manager, to try moving, resizing and maximizing.
+# MONITORS= splits the screen into monitors (see below), to try a window that crosses.
 # SAVED=folder gets the IDE's settings folder when it ends: CONFIG=folder starts the next
 # run from it, to see what a start leaves for the next one.
 set -u
@@ -33,6 +34,9 @@ chmod +x "$home/bin/xdg-open"; export PATH="$home/bin:$PATH" BROWSER=true
 unset WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS XDG_CURRENT_DESKTOP
 Xvfb "$DISPLAY" -screen 0 "${SIZE:-1440x900}x24" >/dev/null 2>&1 & x=$!
 sleep 0.7
+# MONITORS='1920/344x1080/194+0+0 1920/521x1080/293+1920+0' splits the screen into
+# monitors of these sizes in pixels/millimetres, as xrandr --setmonitor takes them.
+n=0; for m in ${MONITORS:-}; do xrandr --setmonitor "M$n" "$m" none >/dev/null 2>&1; n=$((n+1)); done
 if [ -n "${WM:-}" ]; then "$WM" >/dev/null 2>&1 & wm=$!; sleep 1; fi
 if [ "$open" = - ]; then "$prog" >"$out.log" 2>&1 & else "$prog" "$open" >"$out.log" 2>&1 & fi
 app=$!

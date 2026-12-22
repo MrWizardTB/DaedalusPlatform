@@ -31,9 +31,6 @@ struct Running {
     decorated: bool,
     /// The window was made to fit the screen it is on.
     fitted: bool,
-    /// The window's size in points in the frame before, to keep when the monitor's
-    /// scale changes under it.
-    last_size: Option<egui::Vec2>,
 }
 
 /// The start, one step a frame, so the splash can show how far it has come.
@@ -58,6 +55,9 @@ const SPLASH_AT_LEAST: Duration = Duration::from_millis(1100);
 
 /// Runs the IDE until its window closes.
 pub fn launch(mut product: Product) -> Result<(), String> {
+    // Before any window: one scale for every monitor, so a window that crosses from
+    // one to another keeps its size and does not shake.
+    crate::scale::one_scale_everywhere();
     let all: Vec<String> = std::env::args().skip(1).collect();
     // Options and the folder in any order; the plugin options hold for this run only.
     let (choice, args) = Selection::parse(&all)?;
@@ -234,7 +234,6 @@ impl Boot {
                     was_focused: true,
                     decorated,
                     fitted: false,
-                    last_size: None,
                 });
             }
         }
@@ -457,16 +456,6 @@ impl Running {
         }
         // The window's size for the next start, and to come back to from maximized.
         let (size, full) = ui.input(|i| (i.viewport().inner_rect, i.viewport().maximized.unwrap_or(false)));
-        // Moved to a monitor of another scale: the same size in pixels as before, and
-        // the size winit gave it for the new scale is undone at once.
-        if crate::scale::apply(ui.ctx())
-            && !full
-            && let Some(before) = self.last_size
-        {
-            ui.send_viewport_cmd(ViewportCommand::InnerSize(before));
-        } else if !full {
-            self.last_size = size.map(|r| r.size());
-        }
         self.ide.memory.maximized = full;
         if let Some(r) = size.filter(|_| !full) {
             let zoom = ui.ctx().zoom_factor();

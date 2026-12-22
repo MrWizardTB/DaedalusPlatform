@@ -12,6 +12,36 @@ use std::time::{Duration, Instant};
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 
 use crate::env::Env;
+
+/// Set, with the scale beside it, when the IDE gave itself one scale for every monitor
+/// (see `daedalus-ui`'s `scale`): the programs it starts do not inherit it.
+pub const OWN_SCALE: &str = "DAEDALUS_OWN_X11_SCALE";
+
+/// The variables the IDE set for itself, which its programs must not get.
+fn own_variables() -> Vec<&'static str> {
+    if std::env::var_os(OWN_SCALE).is_some() {
+        vec![OWN_SCALE, "WINIT_X11_SCALE_FACTOR"]
+    } else {
+        Vec::new()
+    }
+}
+
+/// Starts this program again in its place, with `vars` added: the same process,
+/// arguments and folder. Returns only when that failed.
+#[cfg(unix)]
+pub fn restart_with(vars: &[(&str, String)]) -> std::io::Error {
+    use std::os::unix::process::CommandExt;
+    let exe = match std::env::current_exe() {
+        Ok(e) => e,
+        Err(e) => return e,
+    };
+    let mut c = Command::new(exe);
+    c.args(std::env::args_os().skip(1));
+    for (k, v) in vars {
+        c.env(k, v);
+    }
+    c.exec()
+}
 use crate::ext::Launch;
 
 /// A quiet command: no window, no input, the IDE's PATH.
@@ -26,6 +56,9 @@ pub fn command(env: &Env, launch: &Launch, dir: &Path) -> Command {
         .env("PATH", env.path_var())
         .envs(launch.env.iter().map(|(k, v)| (k, v)))
         .stdin(Stdio::null());
+    for k in own_variables() {
+        c.env_remove(k);
+    }
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -251,6 +284,9 @@ impl Pty {
         ];
         for (k, v) in base {
             c.env(k, v);
+        }
+        for k in own_variables() {
+            c.env_remove(k);
         }
         for (k, v) in &launch.env {
             c.env(k, v);

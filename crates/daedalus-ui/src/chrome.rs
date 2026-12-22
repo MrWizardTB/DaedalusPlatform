@@ -218,13 +218,19 @@ fn grab_id() -> Id {
 }
 
 fn grab(ui: &Ui, way: Option<ResizeDirection>) {
-    let at = ui.input(|i| Some((i.viewport().outer_rect?, i.pointer.interact_pos()?)));
-    if let Some((window, q)) = at {
+    // From where the button went down: a drag is only known once the pointer has gone
+    // a few points, and that first stretch belongs to the move too.
+    let at = ui.input(|i| {
+        let now = i.pointer.interact_pos()?;
+        Some((i.viewport().outer_rect?, i.pointer.press_origin().unwrap_or(now), now))
+    });
+    if let Some((window, q, now)) = at {
+        let ppp = ui.ctx().pixels_per_point();
         let g = Grab {
             way,
             from: window.min + q.to_vec2(),
             window,
-            screen_from: crate::scale::pointer_on_screen(),
+            screen_from: crate::scale::pointer_on_screen().map(|p| p - (now - q) * ppp),
         };
         ui.ctx().data_mut(|d| d.insert_temp(grab_id(), g));
     }
@@ -255,9 +261,13 @@ pub fn follow(ui: &Ui) {
             .map(|(w, q)| w.min + q.to_vec2());
         (released || !i.pointer.primary_down(), moved, now)
     });
+    // The grab ends with the release, after the last move: a release in the same frame
+    // as the pointer's last step still takes the window there.
     if up {
         ui.ctx().data_mut(|d| d.remove::<Grab>(grab_id()));
-        return;
+        if g.screen_from.is_none() {
+            return;
+        }
     }
     // From the pointer on the screen when the X server can tell it; the window's own
     // place lags behind the commands that move it, and a move from it swings back.
@@ -304,6 +314,9 @@ pub fn follow(ui: &Ui) {
             }
             ui.send_viewport_cmd(ViewportCommand::InnerSize(vec2(r - l, b - t)));
         }
+    }
+    if up {
+        return;
     }
     ui.ctx().set_cursor_icon(if g.way.is_some() {
         ui.ctx().output(|o| o.cursor_icon)
