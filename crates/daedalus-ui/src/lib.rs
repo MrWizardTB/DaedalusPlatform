@@ -8,6 +8,7 @@
 mod actions;
 mod app;
 pub mod brand;
+mod chrome;
 pub mod code;
 pub mod console;
 pub mod debug;
@@ -22,6 +23,7 @@ pub mod markdown;
 mod picture;
 pub mod run;
 mod shell;
+mod splash;
 pub mod theme;
 mod welcome;
 pub mod widgets;

@@ -90,10 +90,14 @@ impl Maze {
 
     /// Draws it in `rect`; `t` from 0 to 1 is how far the thread has come.
     pub fn draw(&self, p: &Painter, rect: Rect, accent: Color32, t: f32) {
+        self.draw_with(p, rect, Stroke::new(1.5, mix(NIGHT, accent, 0.34)), 3.0, t);
+    }
+
+    /// The same with walls of its own and a thread `thread` wide.
+    pub fn draw_with(&self, p: &Painter, rect: Rect, wall: Stroke, thread: f32, t: f32) {
         let cell = (rect.width() / self.cols as f32).min(rect.height() / self.rows as f32);
         let size = vec2(cell * self.cols as f32, cell * self.rows as f32);
         let o = Rect::from_center_size(rect.center(), size).min;
-        let wall = Stroke::new(1.5, mix(NIGHT, accent, 0.34));
         let at = |x: usize, y: usize| pos2(o.x + x as f32 * cell, o.y + y as f32 * cell);
         for y in 0..self.rows {
             for x in 0..self.cols {
@@ -122,12 +126,12 @@ impl Maze {
         }
         let end = shown.last().copied().unwrap_or(line[0]);
         for s in shown.windows(2) {
-            p.line_segment([s[0], s[1]], Stroke::new(3.0, GOLD));
+            p.line_segment([s[0], s[1]], Stroke::new(thread, GOLD));
         }
         for q in &shown {
-            p.circle_filled(*q, 1.5, GOLD);
+            p.circle_filled(*q, thread / 2.0, GOLD);
         }
-        p.circle_filled(end, 5.0, GOLD);
+        p.circle_filled(end, thread * 1.6, GOLD);
     }
 }
 

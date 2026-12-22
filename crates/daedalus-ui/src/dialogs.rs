@@ -1789,6 +1789,12 @@ fn appearance(ui: &mut Ui, ide: &mut Ide) {
         &mut ide.settings.reopen_project,
         "Open the last project when the IDE starts",
     );
+    check(
+        ui,
+        &mut ide.settings.splash,
+        "Show the splash screen while the IDE starts",
+    );
+    check(ui, &mut ide.settings.system_title_bar, "Use the system title bar");
 }
 
 fn editor(ui: &mut Ui, ide: &mut Ide) {

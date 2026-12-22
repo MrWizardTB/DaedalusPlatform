@@ -1,7 +1,7 @@
 """act.py OUT ACTION…: moves the mouse and types on the hidden display.
 
 wait:S shot:NAME key:ctrl+s type:TEXT click:X,Y right:X,Y double:X,Y
-move:X,Y drag:X,Y,X,Y wheel:N (N < 0 goes up)
+move:X,Y drag:X,Y,X,Y wheel:N (N < 0 goes up) press release (the left button, held)
 """
 import ctypes as C, os, subprocess, sys, time
 
@@ -119,11 +119,20 @@ for a in sys.argv[2:]:
         click(*at, times=2)
     elif op == "move":
         move(*at)
-    elif op == "drag":
-        move(*at[:2])
+    elif op == "press":
         button(1, 1)
-        for i in range(1, 9):
-            move(at[0] + (at[2] - at[0]) * i // 8, at[1] + (at[3] - at[1]) * i // 8)
+    elif op == "release":
+        button(1, 0)
+    elif op == "drag":
+        # As a hand drags: the program sees the press, then the moves, frame by frame.
+        move(*at[:2])
+        time.sleep(0.1)
+        button(1, 1)
+        time.sleep(0.1)
+        for i in range(1, 25):
+            move(at[0] + (at[2] - at[0]) * i // 24, at[1] + (at[3] - at[1]) * i // 24)
+            time.sleep(0.04)
+        time.sleep(0.1)
         button(1, 0)
     elif op == "wheel":
         for _ in range(abs(at[0])):

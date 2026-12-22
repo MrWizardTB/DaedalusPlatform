@@ -272,6 +272,12 @@ pub fn light(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("light".into()))
 }
 
+/// The brand's face (Albert Sans Light), only where the brand speaks: the splash
+/// screen and the setup. The interface itself is Inter.
+pub fn brand(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("brand".into()))
+}
+
 pub fn mono(size: f32) -> FontId {
     FontId::new(size, FontFamily::Monospace)
 }
@@ -285,6 +291,7 @@ fn fonts() -> FontDefinitions {
     add("medium", include_bytes!("../../../assets/fonts/Inter-Medium.ttf"));
     add("semibold", include_bytes!("../../../assets/fonts/Inter-SemiBold.ttf"));
     add("light", include_bytes!("../../../assets/fonts/Inter-Light.ttf"));
+    add("brand", include_bytes!("../../../assets/fonts/AlbertSans-Light.ttf"));
     add(
         "mono",
         include_bytes!("../../../assets/fonts/JetBrainsMono-Regular.ttf"),
@@ -295,6 +302,7 @@ fn fonts() -> FontDefinitions {
         (FontFamily::Name("medium".into()), "medium"),
         (FontFamily::Name("semibold".into()), "semibold"),
         (FontFamily::Name("light".into()), "light"),
+        (FontFamily::Name("brand".into()), "brand"),
     ] {
         f.families.insert(family, vec![name.into(), "mono".into()]);
     }

@@ -39,6 +39,11 @@ pub struct Settings {
     /// Saves by itself when the window loses the focus and before a run.
     pub autosave: bool,
     pub reopen_project: bool,
+    /// The splash screen while the IDE starts.
+    pub splash: bool,
+    /// The window manager's own title bar instead of the IDE's, which holds the
+    /// window's buttons in its toolbar.
+    pub system_title_bar: bool,
     pub shell: String,
     pub disabled_plugins: Vec<String>,
     /// Shortcuts the user changed, by action.
@@ -65,6 +70,8 @@ impl Default for Settings {
             final_newline: true,
             autosave: true,
             reopen_project: true,
+            splash: true,
+            system_title_bar: false,
             shell: String::new(),
             disabled_plugins: Vec::new(),
             keymap: BTreeMap::new(),
@@ -82,6 +89,9 @@ pub struct Memory {
     /// The project that was open when the IDE closed.
     pub last: Option<PathBuf>,
     pub projects: BTreeMap<String, ProjectMemory>,
+    /// The size of the window, in points, and whether it filled the screen.
+    pub window: Option<[f32; 2]>,
+    pub maximized: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

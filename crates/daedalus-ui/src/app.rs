@@ -1,26 +1,52 @@
 //! Starts an IDE, and draws each frame.
 
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use daedalus_platform::env::Env;
-use egui::{Event, IconData, Key, Rect, Ui, ViewportCommand, vec2};
+use daedalus_platform::settings::{Memory, Settings};
+use egui::{Event, IconData, Key, Ui, ViewportCommand, vec2};
 
 use crate::ext::{Extensions, Product, ToolWindow};
 use crate::ide::{Ide, Setup, WindowInfo};
 use crate::keys::{DoubleShift, Shortcut, after_typing};
-use crate::{actions, dialogs, icons, shell, theme, welcome, windows};
+use crate::{actions, chrome, dialogs, icons, shell, splash, theme, welcome, windows};
 
 pub struct App {
+    /// While it starts, under the splash.
+    boot: Option<Boot>,
+    run: Option<Running>,
+    /// Input for the next frame.
+    later: Vec<Event>,
+}
+
+struct Running {
     ide: Ide,
     windows: Vec<Box<dyn ToolWindow>>,
     shift: DoubleShift,
     title: String,
     was_focused: bool,
-    /// Seconds since the start, for the splash.
-    splash: Option<f64>,
-    /// Input for the next frame.
-    later: Vec<Event>,
+    /// Whether the window manager draws the title bar now.
+    decorated: bool,
 }
+
+/// The start, one step a frame, so the splash can show how far it has come.
+struct Boot {
+    product: Product,
+    open: Option<PathBuf>,
+    started: Instant,
+    /// The splash is shown; without it the steps all run in the first frame.
+    splash: bool,
+    step: usize,
+    x: Option<Extensions>,
+    plugins: Vec<(&'static str, &'static str, &'static str)>,
+    windows: Vec<Box<dyn ToolWindow>>,
+    ide: Option<Ide>,
+}
+
+/// The splash stays at least this long, so it can be read; the start itself takes
+/// about 0.2 s.
+const SPLASH_AT_LEAST: Duration = Duration::from_millis(1100);
 
 /// Runs the IDE until its window closes.
 pub fn launch(product: Product) -> Result<(), String> {
@@ -50,16 +76,28 @@ pub fn launch(product: Product) -> Result<(), String> {
         width: 128,
         height: 128,
     });
+    let config = Env::new(product.folder).config;
+    let settings = Settings::load(&config);
+    let memory = Memory::load(&config);
     let mut viewport = egui::ViewportBuilder::default()
         .with_title(product.name)
-        .with_app_id(product.name.to_lowercase().replace(' ', "-"))
-        .with_inner_size([1440.0, 900.0])
-        .with_min_inner_size([760.0, 480.0]);
+        .with_app_id(product.name.to_lowercase().replace(' ', "-"));
+    // The splash is a small window without a frame; it grows into the IDE.
+    viewport = if settings.splash {
+        viewport.with_inner_size(splash::SIZE).with_decorations(false)
+    } else {
+        viewport
+            .with_inner_size(memory.window.unwrap_or(WINDOW))
+            .with_min_inner_size(SMALLEST)
+            .with_decorations(settings.system_title_bar)
+            .with_maximized(memory.maximized)
+    };
     if let Some(i) = icon {
         viewport = viewport.with_icon(i);
     }
     let options = eframe::NativeOptions {
         viewport,
+        centered: true,
         ..Default::default()
     };
     let name = product.name;
@@ -71,6 +109,10 @@ pub fn launch(product: Product) -> Result<(), String> {
     .map_err(|e| e.to_string())
 }
 
+/// The window's first size, and the smallest it can be.
+const WINDOW: [f32; 2] = [1440.0, 900.0];
+const SMALLEST: [f32; 2] = [760.0, 480.0];
+
 fn args_name() -> String {
     let exe = std::env::current_exe().unwrap_or_default();
     exe.file_name().unwrap_or_default().to_string_lossy().into_owned()
@@ -81,20 +123,85 @@ impl App {
         theme::install(&cc.egui_ctx, product.accent);
         // Shortcuts for the size are ours, so the setting remembers it.
         cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
-        let env = Env::new(product.folder);
-        let off = daedalus_platform::settings::Settings::load(&env.config).disabled_plugins;
+        let splash = Settings::load(&Env::new(product.folder).config).splash;
+        Self {
+            boot: Some(Boot {
+                product,
+                open,
+                started: Instant::now(),
+                splash,
+                step: 0,
+                x: None,
+                plugins: Vec::new(),
+                windows: Vec::new(),
+                ide: None,
+            }),
+            run: None,
+            later: Vec::new(),
+        }
+    }
+}
+
+impl Boot {
+    /// The steps, by what the splash says while each runs.
+    const STEPS: [&str; 4] = [
+        "Starting",
+        "Loading plugins",
+        "Starting the editor",
+        "Opening the project",
+    ];
+
+    /// Runs the next step. Returns the IDE when the last is done.
+    fn next(&mut self, ctx: &egui::Context) -> Option<Running> {
+        match self.step {
+            // The first frame only shows the splash.
+            0 => {}
+            1 => self.load_plugins(),
+            2 => self.start_ide(ctx),
+            3 => self.open_project(),
+            _ => {
+                if self.splash && self.started.elapsed() < SPLASH_AT_LEAST {
+                    // The bar moves with the clock until then.
+                    ctx.request_repaint();
+                    return None;
+                }
+                let ide = self.ide.take()?;
+                // The window was made with the system's title bar only without the splash.
+                let decorated = !self.splash && ide.settings.system_title_bar;
+                return Some(Running {
+                    ide,
+                    windows: std::mem::take(&mut self.windows),
+                    shift: DoubleShift::default(),
+                    title: String::new(),
+                    was_focused: true,
+                    decorated,
+                });
+            }
+        }
+        self.step += 1;
+        ctx.request_repaint();
+        None
+    }
+
+    fn load_plugins(&mut self) {
+        let env = Env::new(self.product.folder);
+        let off = Settings::load(&env.config).disabled_plugins;
         let mut x = Extensions {
             actions: actions::all(),
             windows: windows::all(),
             ..Extensions::default()
         };
-        let mut plugins = Vec::new();
-        for p in &product.plugins {
-            plugins.push((p.id(), p.name(), p.description()));
+        for p in &self.product.plugins {
+            self.plugins.push((p.id(), p.name(), p.description()));
             if !off.iter().any(|o| o == p.id()) {
                 p.register(&mut x);
             }
         }
+        self.x = Some(x);
+    }
+
+    fn start_ide(&mut self, ctx: &egui::Context) {
+        let Some(mut x) = self.x.take() else { return };
         let infos: Vec<WindowInfo> = x
             .windows
             .iter()
@@ -118,9 +225,10 @@ impl App {
             a = a.when(|i| i.project.is_some()).icon(w.icon);
             x.actions.push(a);
         }
-        let mut ide = Ide::new(
-            cc.egui_ctx.clone(),
-            env,
+        let product = &self.product;
+        let ide = Ide::new(
+            ctx.clone(),
+            Env::new(product.folder),
             Setup {
                 name: product.name,
                 version: product.version,
@@ -134,13 +242,19 @@ impl App {
                 completers: x.completers,
                 previews: x.previews,
                 settings_pages: x.settings,
-                plugins,
+                plugins: std::mem::take(&mut self.plugins),
             },
         );
+        self.windows = x.windows;
+        self.ide = Some(ide);
+    }
+
+    fn open_project(&mut self) {
+        let Some(ide) = self.ide.as_mut() else { return };
         if !ide.settings.started {
             ide.dialogs.push(Box::new(dialogs::FirstStart::default()));
         }
-        match open {
+        match self.open.take() {
             Some(p) if p.is_dir() => ide.open_project(&p),
             Some(p) => {
                 if let Some(dir) = p.parent() {
@@ -159,17 +273,44 @@ impl App {
                 }
             }
         }
-        Self {
-            ide,
-            windows: x.windows,
-            shift: DoubleShift::default(),
-            title: String::new(),
-            was_focused: true,
-            splash: Some(0.0),
-            later: Vec::new(),
-        }
     }
 
+    fn draw(&self, ui: &Ui) {
+        let p = &self.product;
+        // Never ahead of the steps that really ran, nor of the clock: the start takes a
+        // fifth of a second, and the bar would only flash.
+        let n = Self::STEPS.len() as f32;
+        let real = (self.step as f32 / n).min(1.0);
+        let clock = self.started.elapsed().as_secs_f32() / SPLASH_AT_LEAST.as_secs_f32();
+        let done = real.min(clock);
+        let step = Self::STEPS.get((done * n) as usize).copied().unwrap_or("Ready");
+        let words = splash::Words {
+            name: p.name,
+            version: p.version,
+            about: p.about,
+            tile: p.tile,
+            step,
+        };
+        splash::draw(ui.painter(), ui.ctx().content_rect(), &words, done);
+    }
+}
+
+/// From the splash's small window to the IDE's: its size, its place in the middle of
+/// the screen, and its title bar.
+fn grow(ui: &Ui, ide: &Ide) {
+    let size = ide.memory.window.unwrap_or(WINDOW);
+    ui.send_viewport_cmd(ViewportCommand::MinInnerSize(SMALLEST.into()));
+    ui.send_viewport_cmd(ViewportCommand::InnerSize(size.into()));
+    if let Some(m) = ui.input(|i| i.viewport().monitor_size) {
+        let at = ((m - egui::Vec2::from(size)) / 2.0).max(egui::Vec2::ZERO);
+        ui.send_viewport_cmd(ViewportCommand::OuterPosition(at.to_pos2()));
+    }
+    if ide.memory.maximized {
+        ui.send_viewport_cmd(ViewportCommand::Maximized(true));
+    }
+}
+
+impl Running {
     /// Finds the shortcut of every key that was pressed.
     fn keys(&mut self, ui: &Ui) {
         let (events, mods, time) = ui.input(|i| (i.events.clone(), i.modifiers, i.time));
@@ -225,20 +366,14 @@ impl App {
             }
         }
     }
-}
 
-impl eframe::App for App {
-    fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
-        let mut events = std::mem::take(&mut self.later);
-        events.append(&mut input.events);
-        self.later = after_typing(&mut events);
-        input.events = events;
-        if !self.later.is_empty() {
-            ctx.request_repaint();
+    fn ui(&mut self, ui: &mut Ui) {
+        // "Use the system title bar", when it was changed, or as the splash grows.
+        if self.decorated != self.ide.settings.system_title_bar {
+            self.decorated = self.ide.settings.system_title_bar;
+            ui.send_viewport_cmd(ViewportCommand::Decorations(self.decorated));
         }
-    }
-
-    fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
+        chrome::edges(ui, &self.ide);
         self.ide.tick();
         self.keys(ui);
         let focused = ui.input(|i| i.focused);
@@ -255,6 +390,14 @@ impl eframe::App for App {
         let ide = &mut self.ide;
         if ide.project.is_some() {
             shell::show(ui, ide, &mut self.windows, screen);
+        } else if chrome::ours(ide) {
+            // As WebStorm's welcome window: a title bar over the page.
+            let top = egui::Rect::from_min_size(screen.min, vec2(screen.width(), 36.0));
+            ui.painter().rect_filled(top, 0.0, theme::p().editor);
+            let title = format!("Welcome to {}", ide.name);
+            crate::widgets::area(ui, "welcome title bar", top, |ui| chrome::strip(ui, ide, top, &title));
+            let page = egui::Rect::from_min_max(top.left_bottom(), screen.max);
+            welcome::show(ui, ide, page);
         } else {
             welcome::show(ui, ide, screen);
         }
@@ -266,15 +409,6 @@ impl eframe::App for App {
                 ide.dialogs.insert(at.min(ide.dialogs.len()), d);
             } else if ide.dialogs.is_empty() {
                 ide.focus_editor = true;
-            }
-        }
-        if let Some(t) = &mut self.splash {
-            *t += f64::from(ui.input(|i| i.stable_dt.min(0.05)));
-            if *t > 1.5 {
-                self.splash = None;
-            } else {
-                splash(ui, ide, screen, *t as f32);
-                ui.request_repaint();
             }
         }
         let title = match &ide.project {
@@ -297,35 +431,51 @@ impl eframe::App for App {
                 ide.quit = false;
                 ui.send_viewport_cmd(ViewportCommand::CancelClose);
             } else {
+                // The window's size for the next start.
+                let (size, full) = ui.input(|i| (i.viewport().inner_rect, i.viewport().maximized));
+                ide.memory.maximized = full.unwrap_or(false);
+                if let Some(r) = size.filter(|_| !ide.memory.maximized) {
+                    ide.memory.window = Some([r.width().round(), r.height().round()]);
+                }
                 ide.remember();
             }
         }
     }
 }
 
-/// The maze of the brand, with the thread that finds the way in.
-fn splash(ui: &Ui, ide: &Ide, screen: Rect, t: f32) {
-    use std::sync::LazyLock;
-    static MAZE: LazyLock<crate::brand::Maze> = LazyLock::new(|| crate::brand::Maze::new(35, 21, 7));
-    let fade = ((1.5 - t) / 0.25).clamp(0.0, 1.0);
-    let layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("splash"));
-    let mut p = ui.painter().clone().with_layer_id(layer);
-    p.set_opacity(fade);
-    p.rect_filled(screen, 0.0, theme::NIGHT);
-    let accent = theme::p().accent;
-    MAZE.draw(&p, screen.expand(20.0), accent, (t / 1.05).powf(0.8));
-    let c = screen.center();
-    let card = Rect::from_center_size(c, vec2(430.0, 170.0));
-    p.rect_filled(card, 14.0, theme::NIGHT);
-    let tile = Rect::from_min_size(card.min + vec2(34.0, 43.0), vec2(84.0, 84.0));
-    icons::draw(&p, "tile", ide.tile, tile, None);
-    crate::brand::wordmark(&p, tile.right_top() + vec2(24.0, 10.0), 36.0, theme::STONE);
-    let what = ide.name.trim_start_matches("Daedalus ").to_string();
-    p.text(
-        tile.right_top() + vec2(24.0, 70.0),
-        egui::Align2::LEFT_CENTER,
-        format!("{what} {}", ide.version),
-        theme::ui(15.0),
-        theme::mix(theme::STONE, theme::NIGHT, 0.25),
-    );
+impl eframe::App for App {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        let mut events = std::mem::take(&mut self.later);
+        events.append(&mut input.events);
+        self.later = after_typing(&mut events);
+        input.events = events;
+        if !self.later.is_empty() {
+            ctx.request_repaint();
+        }
+    }
+
+    fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
+        if let Some(boot) = &mut self.boot {
+            if boot.splash {
+                boot.draw(ui);
+            }
+            // Without the splash, every step runs in this one frame.
+            let mut ready = None;
+            for _ in 0..=Boot::STEPS.len() {
+                ready = boot.next(ui.ctx());
+                if ready.is_some() || boot.splash {
+                    break;
+                }
+            }
+            let Some(run) = ready else { return };
+            if boot.splash {
+                grow(ui, &run.ide);
+            }
+            self.boot = None;
+            self.run = Some(run);
+        }
+        if let Some(run) = &mut self.run {
+            run.ui(ui);
+        }
+    }
 }

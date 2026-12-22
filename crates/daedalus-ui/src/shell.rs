@@ -33,7 +33,11 @@ pub fn show(ui: &mut Ui, ide: &mut Ide, windows: &mut [Box<dyn ToolWindow>], scr
     let bar = Rect::from_min_max(screen.min, pos2(screen.right(), screen.top() + BAR));
     let status = Rect::from_min_max(pos2(screen.left(), screen.bottom() - STATUS), screen.max);
     let mid = Rect::from_min_max(bar.left_bottom(), status.right_top());
-    widgets::area(ui, "toolbar", bar, |ui| toolbar(ui, ide, bar));
+    widgets::area(ui, "toolbar", bar, |ui| {
+        // With the IDE's own title bar, the toolbar moves the window and ends in its buttons.
+        let rest = crate::chrome::title_bar(ui, ide, bar);
+        toolbar(ui, ide, rest);
+    });
     widgets::area(ui, "status", status, |ui| status_bar(ui, ide, status));
     ui.painter().hline(screen.x_range(), bar.bottom() - 0.5, line);
     ui.painter().hline(screen.x_range(), status.top() + 0.5, line);
@@ -95,11 +99,17 @@ pub fn show(ui: &mut Ui, ide: &mut Ide, windows: &mut [Box<dyn ToolWindow>], scr
 fn zen(ui: &mut Ui, ide: &mut Ide, screen: Rect) {
     let p = theme::p();
     ui.painter().rect_filled(screen, 0.0, p.editor);
+    let top = Rect::from_min_size(screen.min, vec2(screen.width(), 32.0));
+    widgets::area(ui, "zen top", top, |ui| crate::chrome::strip(ui, ide, top, ""));
     let work = Rect::from_center_size(screen.center(), vec2(screen.width().min(1080.0), screen.height()))
-        .shrink2(vec2(0.0, 28.0));
+        .shrink2(vec2(0.0, 32.0));
     widgets::area(ui, "work", work, |ui| editors(ui, ide, work));
-    // The way out is always in sight, quietly.
-    let out = Rect::from_min_size(pos2(screen.right() - 150.0, screen.top() + 4.0), vec2(142.0, 22.0));
+    // The way out is always in sight, quietly, left of the window's buttons.
+    let buttons = if crate::chrome::ours(ide) { 132.0 } else { 0.0 };
+    let out = Rect::from_min_size(
+        pos2(screen.right() - 150.0 - buttons, screen.top() + 5.0),
+        vec2(142.0, 22.0),
+    );
     widgets::area(ui, "zen out", out, |ui| {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if widgets::link(ui, "Exit Zen Mode").clicked() {
