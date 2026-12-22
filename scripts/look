@@ -3,6 +3,7 @@
 # pictures: scripts/look PROGRAM OUT FOLDER|- ACTION…   (actions: look.d/act.py)
 # SIZE=1440x900, SETTINGS='theme = "light"', FRESH=1 for the very first start,
 # MEMORY='open = [...]' for more of what the project remembers (open files, pinned tabs).
+# CONFIG=folder copies its files into the IDE's settings folder (saved connections and such).
 set -u
 prog=$1 out=$2 open=$3; shift 3
 here=$(cd "$(dirname "$0")" && pwd)
@@ -11,6 +12,8 @@ trap 'kill $app 2>/dev/null; sleep .2; kill $x 2>/dev/null; rm -rf "$home"' EXIT
 mkdir -p "$(dirname "$out")"
 real=$HOME PATH_ALL=${PATH_ALL:-$PATH}
 c=$home/.config/Daedalus/${PRODUCT:-Web1.0}; mkdir -p "$c"
+# CONFIG=folder: its files go into the IDE's own settings folder first (databases.json…).
+[ -n "${CONFIG:-}" ] && cp -r "$CONFIG"/. "$c/"
 if [ -z "${FRESH:-}" ]; then
   printf 'started = true\n%s\n' "${SETTINGS:-}" >"$c/settings.toml"
   [ "$open" = - ] || printf '[projects."%s"]\ntrusted = true\n%s\n' "$(realpath "$open")" "${MEMORY:-}" >"$c/memory.toml"
