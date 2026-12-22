@@ -2,7 +2,7 @@
 //! status bar.
 
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use daedalus_platform::project;
 use daedalus_platform::text::search::fuzzy;
@@ -1007,13 +1007,7 @@ fn code_ready(ide: &Ide, path: &Path) -> Option<bool> {
 pub fn file_icon(q: &Painter, ide: &Ide, path: Option<&Path>, at: egui::Pos2) {
     let p = theme::p();
     match path.and_then(|p| ide.registry.icon_of(p)) {
-        Some(i) => icons::draw(
-            q,
-            i.key,
-            if p.dark { i.dark } else { i.light },
-            Rect::from_center_size(at, vec2(16.0, 16.0)),
-            None,
-        ),
+        Some(i) => icons::file(q, i.key, i.light, i.dark, Rect::from_center_size(at, vec2(16.0, 16.0))),
         None => icons::mono(q, "file", at, 16.0, p.dim),
     }
 }
@@ -1306,7 +1300,9 @@ pub fn balloons(ui: &mut Ui, ide: &mut Ide, screen: Rect) {
         let over = ui
             .input(|i| i.pointer.hover_pos())
             .is_some_and(|q| shown.response.rect.contains(q));
-        if done || (n.since.elapsed() > life && !over) {
+        // Counted from when it is first seen: a note of the start is not gone before the window shows.
+        let seen: Instant = ui.data_mut(|d| *d.get_temp_mut_or_insert_with(id.with("seen"), Instant::now));
+        if done || (seen.elapsed() > life && !over) {
             if let Some(m) = ide.notes.iter_mut().find(|m| m.since == n.since) {
                 m.balloon = false;
             }

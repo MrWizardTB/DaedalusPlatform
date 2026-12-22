@@ -308,6 +308,7 @@ impl Ide {
         theme::set_ui_size(&self.ctx, self.settings.ui_font_size);
         self.ctx.set_zoom_factor(self.settings.zoom);
         self.apply_fonts();
+        self.apply_icons();
         if problems != self.looks.told {
             self.looks.told = problems.clone();
             if !problems.is_empty() {
@@ -338,6 +339,47 @@ impl Ide {
             self.looks.fonts_told = problems.clone();
             if !problems.is_empty() {
                 self.note(Tone::Warning, "The bundled font is used", &problems.join("\n"));
+            }
+        }
+    }
+
+    /// Puts the chosen icon pack in use: the user's, else the theme's, else none.
+    pub fn apply_icons(&mut self) {
+        let mut pack = self.settings.icons.clone();
+        if pack.is_empty() {
+            let theme = &self.settings.theme;
+            let named = self
+                .looks
+                .get(theme)
+                .and_then(|c| c.file.as_ref().ok())
+                .map(|f| f.icons.clone())
+                .unwrap_or_default();
+            if !named.is_empty() {
+                pack = if self.registry.icon_packs.iter().any(|p| p.id == named) {
+                    named
+                } else {
+                    format!("folder:{named}")
+                };
+            }
+        }
+        if pack == self.looks.pack_now {
+            return;
+        }
+        self.looks.pack_now = pack.clone();
+        match crate::looks::pack_icons(&pack, &self.registry, &self.env.config) {
+            Ok(files) => {
+                let broken = crate::icons::use_pack(&files);
+                if !broken.is_empty() {
+                    let text = format!(
+                        "These cannot be drawn, so the built-in ones are used: {}",
+                        broken.join(", ")
+                    );
+                    self.note(Tone::Warning, "Some icons of the pack are not used", &text);
+                }
+            }
+            Err(e) => {
+                crate::icons::use_pack(&[]);
+                self.note(Tone::Warning, "The icon pack cannot be read", &e);
             }
         }
     }

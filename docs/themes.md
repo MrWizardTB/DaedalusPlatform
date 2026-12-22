@@ -102,3 +102,35 @@ A plugin adds a theme with the text of a theme file:
 ```rust
 registry.themes.push(("my-plugin.night", include_str!("night.toml")));
 ```
+
+## Icon packs
+
+An icon pack is a folder of SVG files in the **icons folder** (`icons/` in the
+IDE's settings folder; *Open the icons folder* on the Appearance page opens it).
+Each file takes the place of the built-in icon with the same name, and any icon
+the pack does not have stays as it is:
+
+```
+icons/
+  Round/
+    folder.svg          the folder in the project tree and on the stripe
+    search.svg
+    typescript.svg      a file icon, by the key its plugin gives it
+    typescript_dark.svg for dark themes; without it the plain one is used
+```
+
+An SVG that uses `currentColor` is drawn in the colour of where it stands (dim in
+the tree, the accent when selected), as the built-in interface icons are; one with
+its own colours keeps them. An SVG that cannot be drawn is left out, told once,
+and the built-in icon is used. After changing files, use *Read the icons again*.
+
+The names are the files of `assets/icons/ui` and `assets/icons/pair` of the
+platform, and the keys of the plugins' file icons (`typescript`, `react`, `json`,
+`lock`, `test`, `image`, …).
+
+A theme file may name a pack (`icons = "Round"`); it is used while the theme is,
+unless a pack is chosen on the Appearance page. A plugin adds a pack with:
+
+```rust
+registry.icon_packs.push(IconPack { id: "my-plugin.round", name: "Round", icons: &[("folder", FOLDER_SVG)] });
+```

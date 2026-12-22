@@ -73,7 +73,19 @@ pub struct FileIcon {
 pub struct FileType {
     pub extensions: &'static [&'static str],
     pub file_names: &'static [&'static str],
+    /// Names with a `*` at the start or the end: `*.test.ts`, `.env.*`.
+    pub patterns: &'static [&'static str],
     pub icon: FileIcon,
+}
+
+/// Does a file name fit a pattern with `*` at its start, its end or both?
+pub fn fits(pattern: &str, name: &str) -> bool {
+    match (pattern.strip_prefix('*'), pattern.strip_suffix('*')) {
+        (Some(end), _) if end.ends_with('*') => name.contains(end.trim_end_matches('*')),
+        (Some(end), _) => name.ends_with(end) && name.len() > end.len(),
+        (None, Some(start)) => name.starts_with(start) && name.len() > start.len(),
+        (None, None) => name == pattern,
+    }
 }
 
 /// A program and how to start it.
@@ -391,12 +403,18 @@ impl Registry {
         let name = path.file_name()?.to_str()?;
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or_default();
         let by_name = self.file_types.iter().find(|t| t.file_names.contains(&name));
+        let by_pattern = || {
+            self.file_types
+                .iter()
+                .find(|t| t.patterns.iter().any(|p| fits(p, name)))
+        };
         let by_ext = || {
             self.file_types
                 .iter()
                 .find(|t| t.extensions.iter().any(|e| e.eq_ignore_ascii_case(ext)))
         };
         by_name
+            .or_else(by_pattern)
             .or_else(by_ext)
             .map(|t| t.icon)
             .or_else(|| self.language_of(path).and_then(|l| l.icon))
@@ -412,5 +430,21 @@ impl Registry {
 
     pub fn is_generated(&self, dir_name: &str) -> bool {
         self.generated_dirs.contains(&dir_name)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fits;
+
+    #[test]
+    fn names_fit_patterns() {
+        assert!(fits("*.test.ts", "cart.test.ts"));
+        assert!(!fits("*.test.ts", ".test.ts"));
+        assert!(fits(".env.*", ".env.staging"));
+        assert!(!fits(".env.*", ".env."));
+        assert!(fits("*lock*", "pnpm-lock.yaml"));
+        assert!(fits("LICENSE", "LICENSE"));
+        assert!(!fits("LICENSE", "LICENSES"));
     }
 }

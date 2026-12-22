@@ -43,6 +43,54 @@ pub struct Looks {
     /// The editor's and the interface's font in use, as chosen.
     pub fonts_now: (String, String),
     pub fonts_told: Vec<String>,
+    /// The icon pack in use: "" for the built-in icons.
+    pub pack_now: String,
+}
+
+/// The folder of the user's icon packs: a folder of SVGs each.
+pub fn icons_dir(config: &Path) -> PathBuf {
+    config.join("icons")
+}
+
+/// The icon packs to choose from: id and name, the built-in icons first.
+pub fn packs(registry: &Registry, config: &Path) -> Vec<(String, String)> {
+    let mut all = vec![(String::new(), "Built-in".to_string())];
+    all.extend(
+        registry
+            .icon_packs
+            .iter()
+            .map(|p| (p.id.to_string(), p.name.to_string())),
+    );
+    all.extend(
+        themes::folders(&icons_dir(config))
+            .into_iter()
+            .map(|(name, _)| (format!("folder:{name}"), name)),
+    );
+    all
+}
+
+/// The icons of a pack, by name. Those of a folder are read once and kept.
+pub fn pack_icons(id: &str, registry: &Registry, config: &Path) -> Result<Vec<(String, &'static [u8])>, String> {
+    if id.is_empty() {
+        return Ok(Vec::new());
+    }
+    if let Some(p) = registry.icon_packs.iter().find(|p| p.id == id) {
+        return Ok(p.icons.iter().map(|(n, b)| (n.to_string(), *b)).collect());
+    }
+    let name = id.strip_prefix("folder:").unwrap_or(id);
+    let dir = icons_dir(config).join(name);
+    let files = std::fs::read_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let mut out = Vec::new();
+    for path in files.flatten().map(|e| e.path()) {
+        if path.extension().is_some_and(|e| e == "svg")
+            && let (Some(stem), Ok(bytes)) = (path.file_stem().and_then(|s| s.to_str()), std::fs::read(&path))
+        {
+            // Kept for the rest of the run: an icon is drawn from these bytes in every frame.
+            out.push((stem.to_string(), &*Box::leak(bytes.into_boxed_slice())));
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(out)
 }
 
 /// "system" as Dark or Light.

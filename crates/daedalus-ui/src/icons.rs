@@ -55,13 +55,76 @@ fn drawn_as(name: &str) -> &str {
     }
 }
 
+/// The icons of the pack in use, by name; they take the place of the built-in ones.
+static PACK: LazyLock<RwLock<HashMap<String, Source>>> = LazyLock::new(Default::default);
+
+/// Puts a pack of icons in use, by file name (`name_dark` is for dark themes); an
+/// empty list goes back to the built-in icons. Icons that cannot be drawn are left
+/// out, and their names returned.
+pub fn use_pack(files: &[(String, &'static [u8])]) -> Vec<String> {
+    let mut map: HashMap<String, Source> = HashMap::new();
+    let mut broken = Vec::new();
+    for (file, svg) in files {
+        let draws = rasterize(svg, (16, 16), false).is_some_and(|i| i.pixels().iter().any(|p| p.a() > 30));
+        if !draws {
+            broken.push(file.clone());
+            continue;
+        }
+        match file.strip_suffix("_dark") {
+            Some(name) => map.entry(name.to_string()).or_default().dark = Some(svg),
+            None => map.entry(file.clone()).or_default().light = Some(svg),
+        }
+    }
+    // An icon drawn in the colour it is given stays so; one with its own colours keeps them.
+    for s in map.values_mut() {
+        let any = s.light.or(s.dark).unwrap_or_default();
+        if std::str::from_utf8(any).is_ok_and(|t| t.contains("currentColor")) {
+            s.mono = s.light.or(s.dark);
+        }
+    }
+    if let Ok(mut p) = PACK.write() {
+        *p = map;
+    }
+    broken
+}
+
+fn from_pack(name: &str) -> Option<Source> {
+    PACK.read().ok().and_then(|m| m.get(name).copied())
+}
+
 fn source(name: &str) -> Source {
     let name = drawn_as(name);
+    if let Some(s) = from_pack(name) {
+        return s;
+    }
     ICONS.read().ok().and_then(|m| m.get(name).copied()).unwrap_or_default()
 }
 
+/// A file's icon: the pack's, if it has one by that key, or the one the plugin gave.
+pub fn file(p: &Painter, key: &str, light: &'static [u8], dark: &'static [u8], rect: Rect) {
+    let dark_now = theme::p().dark;
+    match from_pack(key) {
+        Some(s) if s.mono.is_some() => {
+            if let Some(svg) = s.mono {
+                draw(p, key, svg, rect, Some(theme::p().dim));
+            }
+        }
+        Some(s) => {
+            let svg = if dark_now {
+                s.dark.or(s.light)
+            } else {
+                s.light.or(s.dark)
+            };
+            if let Some(svg) = svg {
+                draw(p, key, svg, rect, None);
+            }
+        }
+        None => draw(p, key, if dark_now { dark } else { light }, rect, None),
+    }
+}
+
 pub fn exists(name: &str) -> bool {
-    ICONS.read().is_ok_and(|m| m.contains_key(drawn_as(name)))
+    from_pack(drawn_as(name)).is_some() || ICONS.read().is_ok_and(|m| m.contains_key(drawn_as(name)))
 }
 
 /// An icon in one colour.
@@ -170,6 +233,19 @@ pub fn rasterize(svg: &[u8], (w, h): (u32, u32), flat: bool) -> Option<ColorImag
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pack_takes_the_place_of_icons_and_broken_ones_are_left_out() {
+        const MINE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect x="2" y="2" width="12" height="12" fill="#f00"/></svg>"##;
+        const BROKEN: &[u8] = b"<svg";
+        let broken = use_pack(&[("search".into(), MINE), ("folder".into(), BROKEN)]);
+        assert_eq!(broken, ["folder"]);
+        assert_eq!(source("search").light.map(<[u8]>::as_ptr), Some(MINE.as_ptr()));
+        assert!(source("search").mono.is_none());
+        assert!(source("folder").mono.is_some());
+        use_pack(&[]);
+        assert!(source("search").mono.is_some());
+    }
 
     #[test]
     fn every_icon_draws_something() {

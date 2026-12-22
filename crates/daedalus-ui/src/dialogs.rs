@@ -1950,7 +1950,7 @@ fn pages(ide: &Ide) -> Vec<Page> {
             "Appearance & Behavior",
             "Appearance",
             "colours colors theme themes dark light high contrast toolbar system accent size zoom scale whole \
-             window title bar file font interface menus",
+             window title bar file font interface menus icons icon pack",
             Kind::Appearance,
         ),
         page(
@@ -2364,6 +2364,9 @@ fn appearance(ui: &mut Ui, ide: &mut Ide) {
         }
     });
     ui.add_space(8.0);
+    name_label(ui, "Icons");
+    icon_packs(ui, ide);
+    ui.add_space(8.0);
     name_label(ui, "Font of menus and windows");
     font_choice(ui, ide, false);
     slider(ui, "Size", &mut ide.settings.ui_font_size, 11.0..=17.0, 1.0);
@@ -2383,6 +2386,51 @@ fn appearance(ui: &mut Ui, ide: &mut Ide) {
     ui.add_space(8.0);
     name_label(ui, "Window");
     check(ui, &mut ide.settings.system_title_bar, "Use the system title bar");
+}
+
+/// The icon pack, a row of its icons as they look, and where packs go.
+fn icon_packs(ui: &mut Ui, ide: &mut Ide) {
+    let p = theme::p();
+    let all = crate::looks::packs(&ide.registry, &ide.env.config);
+    let names: Vec<String> = all.iter().map(|(_, n)| n.clone()).collect();
+    let now = all
+        .iter()
+        .find(|(id, _)| *id == ide.settings.icons)
+        .map_or_else(|| ide.settings.icons.clone(), |(_, n)| n.clone());
+    ui.horizontal(|ui| {
+        if let Some(i) = widgets::dropdown(ui, Id::unique("icon pack"), &now, &names, 220.0) {
+            ide.settings.icons = all[i].0.clone();
+        }
+        ui.add_space(10.0);
+        // The pack in use, as it draws.
+        for name in [
+            "folder", "file", "search", "settings", "run", "branch", "terminal", "bookmark",
+        ] {
+            let (r, _) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::hover());
+            icons::color(ui.painter(), name, r.center(), 16.0, p.dim);
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 18.0;
+        let dir = crate::looks::icons_dir(&ide.env.config);
+        if widgets::link(ui, "Open the icons folder").clicked() {
+            let opened = std::fs::create_dir_all(&dir)
+                .map_err(|e| e.to_string())
+                .and_then(|()| daedalus_platform::process::open_with_system(&dir));
+            if let Err(e) = opened {
+                ide.note(Tone::Error, "The icons folder was not opened", &e);
+            }
+        }
+        if widgets::link(ui, "Read the icons again").clicked() {
+            ide.looks.pack_now = "\u{0}".into();
+            ide.apply_icons();
+        }
+    });
+    ui.label(
+        RichText::new("A pack is a folder of SVG files in the icons folder, named as the icons they replace.")
+            .color(p.faint)
+            .font(theme::ui(12.0)),
+    );
 }
 
 /// Every theme as a small picture of the window; the chosen one is marked.
