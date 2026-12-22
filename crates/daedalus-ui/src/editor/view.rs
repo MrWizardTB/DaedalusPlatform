@@ -77,8 +77,13 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, ide: &mut Ide, rect: Rect) {
         body.min.y = bar.bottom();
         find_bar(ui, ed, ide, bar);
     }
-    // The strip of breadcrumbs is there only when the file has code to show in it.
-    if !ed.outline.is_empty() && !ide.zen {
+    // The strip of breadcrumbs is there only when the caret is inside something to show.
+    let head = ed.carets.primary().head;
+    let inside = ed
+        .outline
+        .iter()
+        .any(|i| i.range.contains(&head) || i.range.end == head);
+    if inside && !ide.zen {
         let crumbs = Rect::from_min_max(pos2(rect.left(), rect.bottom() - CRUMBS), rect.max);
         body.max.y = crumbs.top();
         breadcrumbs(ui, ed, crumbs);
@@ -983,7 +988,9 @@ fn press(ed: &mut Editor, ide: &mut Ide, key: Key, m: Modifiers, page: usize) {
             });
         }
         Key::Escape => {
-            if ed.signature.take().is_some() {
+            if ed.hover.pinned {
+                ed.hover = super::Hover::default();
+            } else if ed.signature.take().is_some() {
             } else if ed.carets.count() > 1 || ed.carets.primary().has_selection() {
                 ed.moves(|_, c| *c = Carets::one(Caret::at(c.primary().head)));
             } else {
@@ -1102,7 +1109,15 @@ fn hover(
             .is_some_and(|q| r.expand(4.0).contains(q))
     });
     let shown = ed.hover.asked && (!ed.hover.text.is_empty() || !ed.problems_at(ed.hover.pos).is_empty());
-    if !(inside && shown) {
+    if ed.hover.pinned {
+        let head = ed.carets.primary().head;
+        let word = ops::word_at(&ed.buffer, head);
+        let at = if word.is_empty() { head } else { word.start };
+        if at != ed.hover.pos {
+            ed.hover = super::Hover::default();
+            return;
+        }
+    } else if !(inside && shown) {
         let Some((pos, q)) =
             // No hint while a menu is open: it would cover the menu.
             over.filter(|_| {

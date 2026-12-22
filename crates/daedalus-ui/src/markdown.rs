@@ -109,10 +109,26 @@ fn inline(text: &str, width: f32) -> LayoutJob {
     let link = TextFormat::simple(theme::ui(13.0), p.link);
     let mut rest = text;
     while !rest.is_empty() {
-        let next = rest.find(['`', '*', '[']).unwrap_or(rest.len());
+        let next = rest.find(['`', '*', '[', '!', '\\']).unwrap_or(rest.len());
         if next > 0 {
             job.append(&rest[..next], 0.0, plain.clone());
             rest = &rest[next..];
+            continue;
+        }
+        // A backslash keeps the next sign as it is: `\(` is `(`.
+        if let Some(r) = rest.strip_prefix('\\')
+            && let Some(c) = r.chars().next().filter(char::is_ascii_punctuation)
+        {
+            job.append(&r[..1], 0.0, plain.clone());
+            rest = &r[c.len_utf8()..];
+            continue;
+        }
+        // Pictures are left out: a hint has no room for them.
+        if let Some(r) = rest.strip_prefix("![")
+            && let Some((_, more)) = r.split_once("](")
+            && let Some((_, after)) = more.split_once(')')
+        {
+            rest = after.strip_prefix(' ').unwrap_or(after);
             continue;
         }
         let mut took = false;
@@ -152,5 +168,6 @@ mod tests {
     fn marks_are_not_shown() {
         assert_eq!(inline("a `b*c` **d** [e](http://f) * g", 100.0).text, "a b*c d e * g");
         assert_eq!(inline("[open `x", 100.0).text, "[open `x");
+        assert_eq!(inline("a \\(b\\) ![icon](x.svg) c! d\\", 100.0).text, "a (b) c! d\\");
     }
 }

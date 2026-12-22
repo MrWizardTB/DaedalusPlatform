@@ -84,23 +84,19 @@ pub enum Look {
 
 pub fn button(ui: &mut Ui, label: &str, look: Look) -> Response {
     let p = theme::p();
-    let g = ui
-        .painter()
-        .layout_no_wrap(label.to_owned(), theme::medium(13.0), p.text);
+    let g = ui.painter().layout_no_wrap(label.to_owned(), theme::ui(13.0), p.text);
     let size = vec2((g.size().x + 28.0).max(72.0), 28.0);
     let (rect, r) = ui.allocate_exact_size(size, Sense::click());
     let on = ui.is_enabled();
     let (mut fill, edge, ink) = match look {
-        // As on the brand's pages: the one main action is a pill in the colour of the words.
-        Look::Main => (p.text, p.text, p.panel),
+        // The one main action of a dialog is filled with the product's colour.
+        Look::Main => (p.accent, p.accent, p.on_accent),
         Look::Danger => (p.red, p.red, if p.dark { theme::INK } else { Color32::WHITE }),
         Look::Plain => (Color32::TRANSPARENT, p.field_edge, p.text),
     };
     if r.hovered() && on {
         fill = if look == Look::Plain {
             p.hover
-        } else if look == Look::Main {
-            theme::mix(fill, p.panel, 0.14)
         } else {
             theme::mix(fill, p.text, 0.12)
         };
@@ -122,9 +118,9 @@ pub fn button(ui: &mut Ui, label: &str, look: Look) -> Response {
     );
     if r.has_focus() {
         ui.painter().rect_stroke(
-            rect.expand(3.0),
-            theme::R_PILL,
-            Stroke::new(1.5, p.focus),
+            rect.expand(2.0),
+            theme::R_FIELD + 2.0,
+            Stroke::new(2.0, p.focus.gamma_multiply(0.6)),
             StrokeKind::Inside,
         );
     }

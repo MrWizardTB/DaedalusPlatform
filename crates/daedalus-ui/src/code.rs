@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use daedalus_platform::ext::Formatter;
 use daedalus_platform::lsp::{self, Client, Incoming, Pos, Severity};
@@ -36,6 +36,9 @@ enum Ask {
         path: PathBuf,
     },
     Definition,
+    LiveSymbols {
+        query: String,
+    },
     References {
         name: String,
     },
@@ -591,6 +594,13 @@ fn answer(ide: &mut Ide, i: usize, why: Ask, result: Result<Value, String>) {
                 e.colors = lsp::colors(&v);
             }
         }
+        Ask::LiveSymbols { query } => {
+            if ide.live_symbols.0 == query {
+                ide.live_symbols.1.extend(lsp::symbols(&v));
+                ide.live_symbols.2 += 1;
+                ide.ctx.request_repaint();
+            }
+        }
         Ask::Symbols { name } => {
             let found = lsp::symbols(&v);
             let places: Vec<lsp::Location> = found.into_iter().map(|f| f.1).collect();
@@ -959,6 +969,70 @@ pub fn definition(ide: &mut Ide) {
     }
 }
 
+/// Quick Documentation: what the server knows of the word at the caret.
+pub fn quick_doc(ide: &mut Ide) {
+    let Some(path) = ide.editor().map(|e| e.path.clone()) else {
+        return;
+    };
+    if ide.code.all(&path, "hoverProvider").is_empty() {
+        return no_help(ide, "Quick Documentation");
+    }
+    crate::actions::with_editor(ide, |_, e| {
+        let head = e.carets.primary().head;
+        let word = ops::word_at(&e.buffer, head);
+        e.hover = crate::editor::Hover {
+            pos: if word.is_empty() { head } else { word.start },
+            since: Instant::now().checked_sub(std::time::Duration::from_secs(1)),
+            pinned: true,
+            ..Default::default()
+        };
+    });
+}
+
+/// Parameter Info: the parameters of the call around the caret.
+pub fn parameter_info(ide: &mut Ide) {
+    let mut asked = false;
+    crate::actions::with_editor(ide, |ide, e| {
+        asked = ask_later(
+            ide,
+            e,
+            "signatureHelpProvider",
+            "textDocument/signatureHelp",
+            |path, _| Ask::Signature { path },
+        );
+    });
+    if !asked {
+        no_help(ide, "Parameter Info");
+    }
+}
+
+/// Go to Implementation and Go to Type Declaration: like the declaration.
+pub fn implementation(ide: &mut Ide) {
+    go_like_definition(
+        ide,
+        "implementationProvider",
+        "textDocument/implementation",
+        "Go to Implementation",
+    );
+}
+
+pub fn type_definition(ide: &mut Ide) {
+    go_like_definition(
+        ide,
+        "typeDefinitionProvider",
+        "textDocument/typeDefinition",
+        "Go to Type Declaration",
+    );
+}
+
+fn go_like_definition(ide: &mut Ide, can: &str, method: &str, what: &str) {
+    let Some((path, place, _)) = at_caret(ide) else { return };
+    ide.push_place();
+    if !ide.code.ask(&path, can, method, place, Ask::Definition) {
+        no_help(ide, what);
+    }
+}
+
 pub fn usages(ide: &mut Ide) {
     let Some((path, mut place, name)) = at_caret(ide) else {
         return;
@@ -1032,6 +1106,29 @@ pub fn imports(ide: &mut Ide) {
     {
         no_help(ide, "Optimize Imports");
     }
+}
+
+/// For the Symbols tab of Search Everywhere: every ready server is asked, and
+/// the answers gather in `ide.live_symbols`. False when no server can answer.
+pub fn live_symbols(ide: &mut Ide, query: &str) -> bool {
+    let ready: Vec<usize> = (0..ide.code.servers.len())
+        .filter(|i| {
+            let s = &ide.code.servers[*i];
+            s.state == ServerState::Ready
+                && s.can["workspaceSymbolProvider"] != Value::Null
+                && s.can["workspaceSymbolProvider"] != false
+        })
+        .collect();
+    if ide.live_symbols.0 == query && ide.live_symbols.2 > 0 {
+        return !ready.is_empty();
+    }
+    ide.live_symbols = (query.to_string(), Vec::new(), ide.live_symbols.2 + 1);
+    for i in &ready {
+        let why = Ask::LiveSymbols { query: query.into() };
+        ide.code
+            .ask_server(*i, "workspace/symbol", json!({"query": query}), why);
+    }
+    !ready.is_empty()
 }
 
 /// Functions, classes and types of the whole project.

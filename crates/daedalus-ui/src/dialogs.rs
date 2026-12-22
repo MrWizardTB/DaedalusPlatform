@@ -340,7 +340,7 @@ impl Dialog for About {
             });
             ui.add(egui::Label::new(ide.about).wrap());
             ui.label(RichText::new(format!("Settings: {}", ide.env.short(&ide.env.config))).color(p.dim));
-            ui.label(RichText::new("Free to use. Fonts: Albert Sans and JetBrains Mono (OFL).").color(p.dim));
+            ui.label(RichText::new("Free to use. Fonts: Inter and JetBrains Mono (OFL).").color(p.dim));
         })
     }
 }
@@ -879,6 +879,9 @@ impl Dialog for RunConfigs {
 pub enum Tab {
     All,
     Files,
+    /// The functions, classes and types of the whole project.
+    Project,
+    /// Those of the file in the editor.
     Symbols,
     Actions,
     Text,
@@ -890,6 +893,8 @@ enum Found {
     Action(usize, Vec<usize>),
     /// Position, name, icon, and marked letters.
     Symbol(usize, String, &'static str, Vec<usize>),
+    /// A symbol in some file of the project: its name, where, and marked letters.
+    Place(String, daedalus_platform::lsp::Location, Vec<usize>),
     Hit(Hit),
 }
 
@@ -901,8 +906,9 @@ pub struct Search {
     options: Options,
     at: usize,
     first: bool,
-    /// For which tab, text and options the list was made.
-    made: Option<(Tab, String, Options, usize)>,
+    /// For which tab, text and options the list was made, and how many files and
+    /// answers of the servers there were.
+    made: Option<(Tab, String, Options, usize, u64)>,
     list: Vec<Found>,
     hits: Hits,
     stop: Arc<AtomicBool>,
@@ -984,8 +990,36 @@ impl Search {
         out
     }
 
+    /// Symbols of the whole project, as the language servers find them.
+    fn places(&self, ide: &mut Ide, max: usize) -> Vec<(i32, Found)> {
+        let what = self.what.trim();
+        if what.is_empty() || !crate::code::live_symbols(ide, what) {
+            return Vec::new();
+        }
+        let mut seen = std::collections::HashSet::new();
+        let mut out: Vec<_> = ide
+            .live_symbols
+            .1
+            .iter()
+            .filter(|(name, l)| seen.insert((name.clone(), l.path.clone(), l.range.start.line)))
+            .filter_map(|(name, l)| {
+                let plain = name.split("  in ").next().unwrap_or(name);
+                let (score, marks) = fuzzy(what, plain)?;
+                Some((score + 10, Found::Place(name.clone(), l.clone(), marks)))
+            })
+            .collect();
+        out.sort_by_key(|o| std::cmp::Reverse(o.0));
+        out.truncate(max);
+        out
+    }
+
     fn make(&mut self, ide: &mut Ide) {
-        let key = (self.tab, self.what.clone(), self.options, ide.files.len());
+        let answers = if matches!(self.tab, Tab::Project | Tab::All) {
+            ide.live_symbols.2
+        } else {
+            0
+        };
+        let key = (self.tab, self.what.clone(), self.options, ide.files.len(), answers);
         if self.made.as_ref() == Some(&key) {
             return;
         }
@@ -1000,9 +1034,11 @@ impl Search {
             Tab::Files => self.files(ide, 200),
             Tab::Actions => self.actions(ide, 200),
             Tab::Symbols => self.symbols(ide, 500),
+            Tab::Project => self.places(ide, 300),
             Tab::All if some => {
                 let mut l = self.files(ide, 40);
                 l.extend(self.symbols(ide, 20));
+                l.extend(self.places(ide, 20));
                 l.extend(self.actions(ide, 20));
                 l.sort_by_key(|o| std::cmp::Reverse(o.0));
                 l
@@ -1074,6 +1110,10 @@ impl Search {
                     e.go_to(*at);
                 }
             }
+            Some(Found::Place(_, l, _)) => {
+                ide.push_place();
+                ide.open_location(l);
+            }
             Some(Found::Hit(h)) => {
                 ide.open_at(&h.path, h.line, h.start);
                 if let Some(e) = ide.editor_mut() {
@@ -1099,13 +1139,14 @@ impl Dialog for Search {
             self.list = hits.into_iter().map(Found::Hit).collect();
         }
         self.make(ide);
-        let (mut done, mut to_window) = (false, false);
+        let (mut done, mut to_window, mut escaped) = (false, false, false);
         let width = (ui.ctx().content_rect().width() - 80.0).min(760.0);
         let keep = modal(ui, "search", width, "", |ui| {
             let p = theme::p();
             // The keys come before the field sees them.
             let before = self.at;
-            let (enter, _) = crate::widgets::list_keys(ui, &mut self.at, self.list.len());
+            let (enter, escape) = crate::widgets::list_keys(ui, &mut self.at, self.list.len());
+            escaped = escape;
             done = enter && !self.list.is_empty();
             self.move_to |= before != self.at;
             ui.add_space(10.0);
@@ -1113,6 +1154,7 @@ impl Dialog for Search {
                 &[
                     (Tab::All, "All"),
                     (Tab::Files, "Files"),
+                    (Tab::Project, "Symbols"),
                     (Tab::Symbols, "This File"),
                     (Tab::Actions, "Actions"),
                     (Tab::Text, "Text"),
@@ -1254,6 +1296,33 @@ impl Dialog for Search {
                                 icons::color(ui.painter(), icon, c, 16.0, p.dim);
                                 crate::widgets::marked_text(ui.painter(), x, name, marks, &font, r.width() - 60.0);
                             }
+                            Found::Place(name, l, marks) => {
+                                icons::color(ui.painter(), "class", c, 16.0, p.dim);
+                                let (plain, owner) = name.split_once("  in ").unwrap_or((name, ""));
+                                let t =
+                                    crate::widgets::marked_text(ui.painter(), x, plain, marks, &font, r.width() * 0.5);
+                                if !owner.is_empty() {
+                                    text(
+                                        ui.painter(),
+                                        t.right_center() + vec2(8.0, 0.0),
+                                        Align2::LEFT_CENTER,
+                                        owner,
+                                        theme::ui(12.0),
+                                        p.faint,
+                                        160.0,
+                                    );
+                                }
+                                let file = l.path.strip_prefix(&root).unwrap_or(&l.path).to_string_lossy();
+                                text(
+                                    ui.painter(),
+                                    right,
+                                    Align2::RIGHT_CENTER,
+                                    &format!("{file}:{}", l.range.start.line + 1),
+                                    theme::ui(12.0),
+                                    p.dim,
+                                    r.width() * 0.35,
+                                );
+                            }
                             Found::Hit(h) => {
                                 let name = format!(
                                     "{}:{}",
@@ -1299,7 +1368,7 @@ impl Dialog for Search {
         } else if done {
             self.choose(ide);
         }
-        let open = keep && !done && !to_window;
+        let open = keep && !escaped && !done && !to_window;
         if !open {
             self.stop.store(true, Ordering::Relaxed);
         }
@@ -1700,7 +1769,11 @@ impl Dialog for FirstStart {
                         Align2::LEFT_CENTER,
                         name,
                         theme::medium(13.0),
-                        if dark { theme::STONE } else { theme::INK },
+                        if dark {
+                            Color32::from_rgb(0xdf, 0xe1, 0xe5)
+                        } else {
+                            theme::INK
+                        },
                     );
                     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, name));
                     if resp.clicked() {
@@ -1736,15 +1809,15 @@ fn preview(ui: &Ui, r: Rect, dark: bool) {
         Color32::from_rgb(r, g, b)
     };
     let q = ui.painter();
-    q.rect_filled(r, 8.0, c(0x202124, 0xf5f1e8));
+    q.rect_filled(r, 8.0, c(0x2b2d30, 0xf7f8fa));
     let ed = Rect::from_min_max(r.min + vec2(66.0, 18.0), r.max - vec2(1.0, 27.0));
-    q.rect_filled(ed, 0.0, c(0x151618, 0xfffdf9));
+    q.rect_filled(ed, 0.0, c(0x1e1f22, 0xffffff));
     for (i, w) in [30.0, 24.0, 36.0, 22.0, 28.0].iter().enumerate() {
         let y = r.top() + 30.0 + i as f32 * 14.0;
         q.rect_filled(
             Rect::from_min_size(pos2(r.left() + 12.0 + (i % 3) as f32 * 5.0, y), vec2(*w, 4.0)),
             2.0,
-            c(0x6f737a, 0xa9a597),
+            c(0x6f737a, 0xa6a9b2),
         );
     }
     let code = [

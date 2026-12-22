@@ -51,13 +51,16 @@ pub struct Completing {
     pub docs: Option<(String, String)>,
 }
 
-/// What the mouse rests on.
+/// What the mouse rests on, or the word Quick Documentation was asked for.
 #[derive(Default)]
 pub struct Hover {
     pub pos: usize,
     pub since: Option<Instant>,
     pub asked: bool,
     pub text: String,
+    /// Asked for with the keyboard (Quick Documentation): stays until the caret
+    /// leaves the word or Escape is pressed, wherever the mouse is.
+    pub pinned: bool,
 }
 
 /// The colours of some bytes, for one version of the text.

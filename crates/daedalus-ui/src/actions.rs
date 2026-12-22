@@ -81,7 +81,7 @@ pub fn all() -> Vec<Action> {
             i.dialogs.push(Box::new(dialogs::Settings::default()))
         })
         .icon("settings"),
-        a("quit", "-Exit", "File", "Ctrl+Q", |i| i.quit = true),
+        a("quit", "-Exit", "File", "", |i| i.quit = true),
         // Edit
         in_editor("undo", "Undo", "Edit", "Ctrl+Z", |e, s| e.undo(s, false)),
         in_editor("redo", "Redo", "Edit", "Ctrl+Shift+Z Ctrl+Y", |e, s| e.undo(s, true)),
@@ -125,6 +125,15 @@ pub fn all() -> Vec<Action> {
         a("complete", "Complete Code", "Code", "Ctrl+Space", |i| {
             with_editor(i, |i, e| code::complete(i, e, None))
         })
+        .editor(),
+        a("quick-doc", "Quick Documentation", "Code", "Ctrl+Q", code::quick_doc).editor(),
+        a(
+            "parameter-info",
+            "Parameter Info",
+            "Code",
+            "Ctrl+P",
+            code::parameter_info,
+        )
         .editor(),
         a("fixes", "Show Fixes", "Code", "Alt+Enter", code::fixes)
             .editor()
@@ -227,15 +236,7 @@ pub fn all() -> Vec<Action> {
             "Go to Symbol in Project…",
             "Navigate",
             "Ctrl+Alt+Shift+N",
-            |i| {
-                i.dialogs.push(Box::new(dialogs::Ask::new(
-                    "Go to Symbol in Project",
-                    "Name of a function, class or type",
-                    "",
-                    "Find",
-                    code::symbols,
-                )));
-            },
+            search(Tab::Project),
         )
         .when(has_project),
         a("recent", "Recent Files…", "Navigate", "Ctrl+E", search(Tab::Recent)).when(has_project),
@@ -271,6 +272,22 @@ pub fn all() -> Vec<Action> {
             "Navigate",
             "Ctrl+B F12",
             code::definition,
+        )
+        .editor(),
+        a(
+            "implementation",
+            "Go to Implementation",
+            "Navigate",
+            "Ctrl+Alt+B",
+            code::implementation,
+        )
+        .editor(),
+        a(
+            "type-definition",
+            "Go to Type Declaration",
+            "Navigate",
+            "Ctrl+Shift+B",
+            code::type_definition,
         )
         .editor(),
         a("usages", "Find Usages", "Navigate", "Alt+F7", code::usages).editor(),
