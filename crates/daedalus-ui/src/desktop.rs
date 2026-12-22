@@ -55,6 +55,20 @@ pub fn pointer_on_screen() -> Option<Pos2> {
     }
 }
 
+/// Brings the window of another of the IDE's programs to the front. `false` where
+/// that cannot be done (off X11, or the window was not found).
+pub fn raise_window_of(pid: u32) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        x11::raise(pid).is_some()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
 #[cfg(target_os = "linux")]
 mod x11 {
     use std::sync::{Mutex, OnceLock};
@@ -81,6 +95,37 @@ mod x11 {
             Some((Mutex::new(conn), root))
         })
         .as_ref()
+    }
+
+    /// Asks the window manager to make the window of `pid` the active one, as a pager
+    /// would (so focus-stealing prevention lets it through).
+    pub fn raise(pid: u32) -> Option<()> {
+        use x11rb::protocol::xproto::{ClientMessageEvent, EventMask};
+        let (conn, root) = connection()?;
+        let conn = conn.lock().ok()?;
+        let atom = |name: &str| Some(conn.intern_atom(false, name.as_bytes()).ok()?.reply().ok()?.atom);
+        let (list, wm_pid, active) = (
+            atom("_NET_CLIENT_LIST")?,
+            atom("_NET_WM_PID")?,
+            atom("_NET_ACTIVE_WINDOW")?,
+        );
+        let windows = conn
+            .get_property(false, *root, list, AtomEnum::WINDOW, 0, 4096)
+            .ok()?
+            .reply()
+            .ok()?;
+        let window = windows.value32()?.find(|w| {
+            conn.get_property(false, *w, wm_pid, AtomEnum::CARDINAL, 0, 1)
+                .ok()
+                .and_then(|c| c.reply().ok())
+                .and_then(|r| r.value32().and_then(|mut v| v.next()))
+                == Some(pid)
+        })?;
+        let event = ClientMessageEvent::new(32, window, active, [2, 0, 0, 0, 0]);
+        let mask = EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY;
+        conn.send_event(false, *root, mask, event).ok()?;
+        conn.flush().ok()?;
+        Some(())
     }
 
     pub fn pointer() -> Option<Pos2> {

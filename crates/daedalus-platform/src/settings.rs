@@ -58,6 +58,8 @@ pub struct Settings {
     /// Saves by itself when the window loses the focus and before a run.
     pub autosave: bool,
     pub reopen_project: bool,
+    /// Where a project opens while another is open: "ask", "this" or "new" (window).
+    pub open_project_in: String,
     /// The splash screen while the IDE starts.
     pub splash: bool,
     /// The window manager's own title bar instead of the IDE's, which holds the
@@ -102,6 +104,7 @@ impl Default for Settings {
             final_newline: true,
             autosave: true,
             reopen_project: true,
+            open_project_in: "ask".into(),
             splash: true,
             system_title_bar: false,
             shell: String::new(),
@@ -125,6 +128,18 @@ pub struct Memory {
     /// The size of the window, in points, and whether it filled the screen.
     pub window: Option<[f32; 2]>,
     pub maximized: bool,
+    /// The user's own commands in New Project, before and after the generator's, by
+    /// what the project starts from (a generator's or template's id, or "empty").
+    pub commands: BTreeMap<String, [Vec<String>; 2]>,
+    /// What this window did, newest first: the rest of the recent projects may come
+    /// from other windows, and saving keeps them.
+    #[serde(skip)]
+    pub opened_here: Vec<PathBuf>,
+    #[serde(skip)]
+    pub forgotten_here: Vec<PathBuf>,
+    /// The projects whose memory this window changed.
+    #[serde(skip)]
+    pub touched: std::collections::BTreeSet<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -182,6 +197,27 @@ impl Settings {
     pub fn save(&self, config: &Path) -> Result<(), String> {
         save(self, &config.join(SETTINGS))
     }
+
+    /// Saves what changed since `base` on top of the settings on disk now, so that two
+    /// windows never undo each other's changes. Returns the settings as saved, with
+    /// what other windows changed.
+    pub fn save_changes(&self, base: &Settings, config: &Path) -> Result<Settings, String> {
+        let table = |s: &Settings| match toml::Value::try_from(s) {
+            Ok(toml::Value::Table(t)) => Ok(t),
+            Ok(_) => Err("settings are a table".to_string()),
+            Err(e) => Err(e.to_string()),
+        };
+        let (mine, before) = (table(self)?, table(base)?);
+        let mut now = table(&Settings::load(config))?;
+        for (k, v) in &mine {
+            if before.get(k) != Some(v) {
+                now.insert(k.clone(), v.clone());
+            }
+        }
+        let merged: Settings = toml::Value::Table(now).try_into().map_err(|e| e.to_string())?;
+        merged.save(config)?;
+        Ok(merged)
+    }
 }
 
 impl Memory {
@@ -189,19 +225,70 @@ impl Memory {
         load(&config.join(MEMORY))
     }
 
+    /// Saves this window's memory on top of what other windows saved meanwhile: its
+    /// recent projects first, theirs after; the projects it changed; its size.
     pub fn save(&self, config: &Path) -> Result<(), String> {
-        save(self, &config.join(MEMORY))
+        let disk = Self::load(config);
+        save(&self.merged(disk), &config.join(MEMORY))
+    }
+
+    fn merged(&self, disk: Memory) -> Memory {
+        let mut recent = self.opened_here.clone();
+        // Only what this window opened is its own; the rest is as other windows left it,
+        // so a project removed in one does not come back from the list another read.
+        for p in &disk.recent {
+            if !recent.contains(p) && !self.forgotten_here.contains(p) {
+                recent.push(p.clone());
+            }
+        }
+        recent.truncate(30);
+        let mut projects = disk.projects;
+        for key in &self.touched {
+            if let Some(m) = self.projects.get(key) {
+                projects.insert(key.clone(), m.clone());
+            }
+        }
+        for (key, m) in &self.projects {
+            projects.entry(key.clone()).or_insert_with(|| m.clone());
+        }
+        let mut commands = disk.commands;
+        commands.extend(self.commands.clone());
+        Memory {
+            commands,
+            recent,
+            last: self.last.clone().or(disk.last),
+            projects,
+            window: self.window.or(disk.window),
+            maximized: self.maximized,
+            opened_here: Vec::new(),
+            forgotten_here: Vec::new(),
+            touched: Default::default(),
+        }
     }
 
     pub fn opened(&mut self, root: &Path) {
         self.recent.retain(|p| p != root);
         self.recent.insert(0, root.to_path_buf());
         self.recent.truncate(30);
+        self.opened_here.retain(|p| p != root);
+        self.opened_here.insert(0, root.to_path_buf());
+        self.forgotten_here.retain(|p| p != root);
         self.last = Some(root.to_path_buf());
     }
 
+    /// Off the recent projects, in every window.
+    pub fn forget(&mut self, root: &Path) {
+        self.recent.retain(|p| p != root);
+        self.opened_here.retain(|p| p != root);
+        if !self.forgotten_here.iter().any(|p| p == root) {
+            self.forgotten_here.push(root.to_path_buf());
+        }
+    }
+
     pub fn project(&mut self, root: &Path) -> &mut ProjectMemory {
-        self.projects.entry(root.to_string_lossy().into_owned()).or_default()
+        let key = root.to_string_lossy().into_owned();
+        self.touched.insert(key.clone());
+        self.projects.entry(key).or_default()
     }
 }
 
@@ -233,8 +320,58 @@ mod tests {
         m.opened(Path::new("/a"));
         m.project(Path::new("/a")).trusted = true;
         m.save(&d).expect("saved");
-        assert_eq!(Memory::load(&d), m);
+        let back = Memory::load(&d);
+        assert_eq!((&back.recent, &back.projects), (&m.recent, &m.projects));
         assert_eq!(m.recent.len(), 2);
+        std::fs::remove_dir_all(d).ok();
+    }
+
+    /// Three windows, each its own program, change settings and open projects; what
+    /// each did is kept, whichever saves last.
+    #[test]
+    fn windows_do_not_undo_each_other() {
+        let d = crate::project::test_dir("windows");
+        Settings::default().save(&d).expect("saved");
+        let base = Settings::load(&d);
+        let (mut a, mut b, mut c) = (base.clone(), base.clone(), base.clone());
+        a.zoom = 1.25;
+        b.theme = "light".into();
+        c.font_size = 16.0;
+        let a = a.save_changes(&base, &d).expect("a");
+        let b = b.save_changes(&base, &d).expect("b");
+        // The last one saves with the settings it read at the start.
+        let c = c.save_changes(&base, &d).expect("c");
+        let now = Settings::load(&d);
+        assert_eq!((now.zoom, now.theme.as_str(), now.font_size), (1.25, "light", 16.0));
+        assert_eq!(c, now, "the window gets what the others changed");
+        assert!(a.theme == "dark" && b.zoom == 1.25);
+
+        let (mut x, mut y, mut z) = (Memory::load(&d), Memory::load(&d), Memory::load(&d));
+        x.opened(Path::new("/shop"));
+        x.project(Path::new("/shop")).trusted = true;
+        x.save(&d).expect("x");
+        y.opened(Path::new("/blog"));
+        y.save(&d).expect("y");
+        z.opened(Path::new("/api"));
+        z.save(&d).expect("z");
+        // A window that read the list with /shop in it.
+        let mut late = Memory::load(&d);
+        // The first window closes last, with only its own project in memory.
+        x.save(&d).expect("x again");
+        let m = Memory::load(&d);
+        assert_eq!(
+            m.recent,
+            [Path::new("/shop"), Path::new("/api"), Path::new("/blog")].map(PathBuf::from)
+        );
+        assert!(m.projects["/shop"].trusted);
+        // Removed in one window: gone, even when another saves its older list.
+        y.forget(Path::new("/shop"));
+        y.save(&d).expect("y forgets");
+        z.save(&d).expect("z");
+        late.window = Some([1000.0, 700.0]);
+        late.save(&d).expect("late");
+        let m = Memory::load(&d);
+        assert!(!m.recent.contains(&PathBuf::from("/shop")), "{:?}", m.recent);
         std::fs::remove_dir_all(d).ok();
     }
 }

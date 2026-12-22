@@ -222,16 +222,47 @@ pub fn new_shell(ide: &mut Ide, dir: Option<PathBuf>) {
 /// stays when it ends; then Git, if it was asked for and a project was made.
 /// Runs a program in the Terminal, in `dir`. With `git_when`, Git starts in `dir` as
 /// soon as that file is there (the generator made the project).
-pub fn generate(ide: &mut Ide, title: &str, launch: &Launch, dir: &Path, git_when: Option<&'static str>) {
+pub fn generate(ide: &mut Ide, title: &str, launch: &Launch, dir: &Path, git_when: Option<&str>) {
+    start_in_terminal(ide, title, launch, dir, git_when, true);
+}
+
+/// The lines of [`script`], in the Terminal: each shows itself as it runs.
+pub fn run_script(ide: &mut Ide, title: &str, sh: &Path, lines: &str, dir: &Path, git_when: Option<&str>) {
+    let launch = Launch::new(sh, &["-c", lines]);
+    start_in_terminal(ide, title, &launch, dir, git_when, false);
+}
+
+fn start_in_terminal(ide: &mut Ide, title: &str, launch: &Launch, dir: &Path, git_when: Option<&str>, show: bool) {
     let id = ide.runs.id();
     let mut c = Console::start(id, title, &ide.env, launch, dir, &ide.ctx);
     c.keep = true;
-    c.then_git = git_when.map(|f| (dir.to_path_buf(), f));
-    c.screen.print(&format!("\x1b[2m{}\x1b[0m\n", launch.text()));
+    c.then_git = git_when.map(|f| (dir.to_path_buf(), f.to_string()));
+    if show {
+        c.screen.print(&format!("\x1b[2m{}\x1b[0m\n", launch.text()));
+    }
     ide.runs.shells.push(c);
     ide.runs.shell = ide.runs.shells.len() - 1;
     ide.show_window("terminal");
     ide.layout.focus = "terminal";
+}
+
+/// A shell script that runs the lines in order, each shown before it runs, and stops
+/// at the first that fails, saying so. Empty lines and lines starting with # are
+/// left out.
+pub fn script(lines: &str) -> String {
+    let mut out = String::new();
+    for line in lines
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+    {
+        let shown = line.replace('\'', "'\\''");
+        out.push_str(&format!("printf '\\033[2m$ %s\\033[0m\\n' '{shown}'\n"));
+        out.push_str(&format!(
+            "{line}\ns=$?; if [ $s -ne 0 ]; then printf '\\033[31mStopped: exit code %s\\033[0m\\n' \"$s\"; exit $s; fi\n"
+        ));
+    }
+    out
 }
 
 pub fn tick(ide: &mut Ide) {
@@ -335,4 +366,23 @@ pub fn watch(ide: &Ide) {
             ide.watching = false;
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn commands_run_in_order_and_stop_at_a_failure() {
+        let s = script("echo 'one'\n\n# a note\nfalse\necho three");
+        let out = std::process::Command::new("sh")
+            .args(["-c", &s])
+            .output()
+            .expect("sh runs");
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(text.contains("$ echo 'one'") && text.contains("\none\n"), "{text}");
+        assert!(text.contains("Stopped: exit code 1"), "{text}");
+        assert!(!text.contains("three"), "{text}");
+        assert_eq!(out.status.code(), Some(1));
+    }
 }

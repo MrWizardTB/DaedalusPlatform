@@ -209,7 +209,7 @@ fn project_menu(ui: &mut Ui, ide: &mut Ide, path: &std::path::Path, there: bool)
     }
     ui.separator();
     if widgets::menu_item(ui, "close", "Remove from Recent Projects", "", true).clicked() {
-        ide.memory.recent.retain(|q| q != path);
+        ide.memory.forget(path);
         ide.remember();
         ui.close();
     }

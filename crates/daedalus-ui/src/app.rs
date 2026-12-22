@@ -57,7 +57,7 @@ const SPLASH_AT_LEAST: Duration = Duration::from_millis(1100);
 pub fn launch(mut product: Product) -> Result<(), String> {
     // Before any window: one scale for every monitor, so a window that crosses from
     // one to another keeps its size and does not shake.
-    crate::scale::one_scale_everywhere();
+    crate::desktop::one_scale_everywhere();
     let all: Vec<String> = std::env::args().skip(1).collect();
     // Options and the folder in any order; the plugin options hold for this run only.
     let (choice, args) = Selection::parse(&all)?;
@@ -470,6 +470,7 @@ impl Running {
         if focused != self.was_focused {
             self.was_focused = focused;
             if focused {
+                self.ide.settings_from_disk();
                 self.ide.reload_changed();
                 self.ide.files_changed();
             } else if self.ide.settings.autosave {
@@ -523,6 +524,7 @@ impl Running {
                 ui.send_viewport_cmd(ViewportCommand::CancelClose);
             } else {
                 ide.remember();
+                daedalus_platform::windows::unregister(&ide.env.config);
                 // What a dialog still does (a clone) stops now, not with the process.
                 ide.dialogs.clear();
                 if ide.restart {

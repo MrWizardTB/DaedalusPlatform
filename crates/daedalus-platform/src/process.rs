@@ -26,6 +26,24 @@ fn own_variables() -> Vec<&'static str> {
     }
 }
 
+/// Starts another window of this program, on its own: it outlives this one.
+pub fn start_window(args: &[std::ffi::OsString]) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let mut c = Command::new(exe);
+    c.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        c.process_group(0);
+    }
+    c.spawn()
+        .map(drop)
+        .map_err(|e| format!("The new window did not start: {e}"))
+}
+
 /// Starts this program again in its place, with `vars` added: the same process,
 /// arguments and folder. Returns only when that failed.
 #[cfg(unix)]

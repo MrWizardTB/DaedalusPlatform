@@ -454,6 +454,56 @@ impl Dialog for Trust {
     }
 }
 
+/// Open Project, while another is open: here, or in a window of its own.
+pub struct OpenWhere {
+    root: PathBuf,
+    remember: bool,
+}
+
+impl OpenWhere {
+    pub fn new(root: &Path) -> Self {
+        Self {
+            root: root.to_path_buf(),
+            remember: false,
+        }
+    }
+}
+
+impl Dialog for OpenWhere {
+    fn show(&mut self, ui: &mut Ui, ide: &mut Ide) -> bool {
+        let mut answer = None;
+        let name = self.root.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let keep = modal(ui, "open where", 460.0, "Open Project", |ui| {
+            ui.add(egui::Label::new(format!("Where should {name} open?")).wrap());
+            ui.label(
+                RichText::new(ide.env.short(&self.root))
+                    .font(theme::mono(12.5))
+                    .color(theme::p().dim),
+            );
+            check(ui, &mut self.remember, "Remember, don't ask again");
+            buttons(ui, |ui| {
+                if button(ui, "New Window", Look::Main).clicked() || entered(ui) {
+                    answer = Some("new");
+                }
+                if button(ui, "This Window", Look::Plain).clicked() {
+                    answer = Some("this");
+                }
+            });
+        });
+        let Some(way) = answer else { return keep };
+        if self.remember {
+            ide.settings.open_project_in = way.to_string();
+            ide.save_settings();
+        }
+        if way == "new" {
+            ide.open_in_new_window(&self.root);
+        } else {
+            ide.open_project_here(&self.root);
+        }
+        false
+    }
+}
+
 pub struct About;
 
 impl Dialog for About {
@@ -756,8 +806,16 @@ pub struct NewProject {
     start: Start,
     /// The package manager that runs a generator, or installs a starter's packages.
     manager: &'static str,
-    /// For a framework the IDE can set up: run its generator instead.
+    /// For a framework the IDE can set up: run its generator (the default) or let
+    /// Daedalus write the project.
     by_generator: bool,
+    /// What runs in the Terminal, in the new folder, one command a line: the
+    /// generator's (or the install), and the user's own before and after it.
+    commands: String,
+    /// The generator's line as it is in `commands`, to follow the name and manager.
+    line: String,
+    /// What `commands` was made for (see [`NewProject::key`]).
+    commands_for: String,
     git: bool,
     first: bool,
     error: String,
@@ -810,7 +868,10 @@ impl NewProject {
             place: place.to_string_lossy().into_owned(),
             start: Start::Empty,
             manager,
-            by_generator: false,
+            by_generator: true,
+            commands: String::new(),
+            line: String::new(),
+            commands_for: String::new(),
             git: true,
             first: true,
             error: String::new(),
@@ -824,6 +885,83 @@ impl NewProject {
         let Start::Generator(i) = self.start else { return None };
         let g = ide.registry.generators.get(i)?;
         Some((g.name, (g.command)(self.manager, self.name.trim())?))
+    }
+
+    /// What the project starts from, for the commands remembered with it.
+    fn key(&self, ide: &Ide) -> String {
+        match self.start {
+            Start::Empty => "empty".into(),
+            Start::Template(i) => ide.registry.templates.get(i).map_or("", |t| t.id).into(),
+            Start::Generator(i) => ide.registry.generators.get(i).map_or("", |g| g.id).into(),
+        }
+    }
+
+    /// The command New Project puts first: the generator's, or the install of the
+    /// packages Daedalus wrote; nothing for an empty project or a template.
+    fn default_line(&self, ide: &Ide) -> String {
+        if self.starter(ide).is_some() {
+            return format!("{} install", self.manager);
+        }
+        match self.generator_line(ide) {
+            Some((_, args)) => format!("{} {}", self.manager, args.join(" ")),
+            None => String::new(),
+        }
+    }
+
+    /// Keeps `commands` in step with the choices: the generator's line follows the name
+    /// and package manager; the lines the user wrote stay.
+    fn sync_commands(&mut self, ide: &Ide) {
+        let key = self.key(ide);
+        let line = self.default_line(ide);
+        if key != self.commands_for {
+            // Another start: the user's lines remembered with it, around its command.
+            let [before, after] = ide.memory.commands.get(&key).cloned().unwrap_or_default();
+            let mut all = before;
+            if !line.is_empty() {
+                all.push(line.clone());
+            }
+            all.extend(after);
+            self.commands = all.join("\n");
+            self.commands_for = key;
+        } else if line != self.line {
+            let mut lines: Vec<String> = self.commands.lines().map(str::to_string).collect();
+            match lines
+                .iter()
+                .position(|l| !self.line.is_empty() && l.trim() == self.line)
+            {
+                Some(i) if line.is_empty() => {
+                    lines.remove(i);
+                }
+                Some(i) => lines[i] = line.clone(),
+                None if !line.is_empty() => lines.insert(0, line.clone()),
+                None => {}
+            }
+            self.commands = lines.join("\n");
+        }
+        self.line = line;
+    }
+
+    /// The user's own lines, before and after the generator's, to offer next time.
+    fn remember_commands(&self, ide: &mut Ide) {
+        let lines: Vec<String> = self
+            .commands
+            .lines()
+            .map(|l| l.trim().to_string())
+            .filter(|l| !l.is_empty())
+            .collect();
+        let at = lines.iter().position(|l| *l == self.line);
+        let (before, after) = match at {
+            Some(i) => (lines[..i].to_vec(), lines[i + 1..].to_vec()),
+            None if self.line.is_empty() => (Vec::new(), lines),
+            // The generator's own line was changed: nothing to tell apart.
+            None => return,
+        };
+        let key = self.key(ide);
+        if before.is_empty() && after.is_empty() {
+            ide.memory.commands.remove(&key);
+        } else {
+            ide.memory.commands.insert(key, [before, after]);
+        }
     }
 
     /// The generator, when it is the one to make the project.
@@ -856,14 +994,18 @@ impl NewProject {
                 return Err("That package manager cannot run this generator. Choose another.".into());
             }
         }
-        let program = if generator.is_some() || starter.is_some() {
-            Some(ide.env.find(self.manager).ok_or_else(|| {
-                let get = ide.registry.package_managers.iter().find(|m| m.id == self.manager);
-                format!("{} is not installed. {}", self.manager, get.map_or("", |m| m.get))
-            })?)
-        } else {
-            None
-        };
+        // The package manager, when the commands still use it.
+        if !self.line.is_empty()
+            && self.commands.lines().any(|l| l.trim() == self.line)
+            && ide.env.find(self.manager).is_none()
+        {
+            let get = ide.registry.package_managers.iter().find(|m| m.id == self.manager);
+            return Err(format!(
+                "{} is not installed. {}",
+                self.manager,
+                get.map_or("", |m| m.get)
+            ));
+        }
         let root = PathBuf::from(&self.place).join(name);
         if root.exists() && std::fs::read_dir(&root).is_ok_and(|mut d| d.next().is_some()) {
             return Err("There is already something in that folder.".into());
@@ -896,22 +1038,28 @@ impl NewProject {
         // The user's own new project: nothing to be afraid of.
         let root = root.canonicalize().map_err(|e| e.to_string())?;
         ide.memory.project(&root).trusted = true;
-        ide.open_project(&root);
+        self.remember_commands(ide);
+        // What runs once the project is open, in this window or a new one.
+        let mut open = Vec::new();
         if let Some(t) = template.filter(|t| !t.open.is_empty()) {
-            ide.open(&root.join(t.open));
+            open.push(PathBuf::from(t.open));
         }
-        if let (Some(s), Some(program)) = (starter, &program) {
-            ide.open(&root.join(s.open));
-            // The packages, in the Terminal, where what goes wrong can be read.
-            let launch = daedalus_platform::ext::Launch::new(program, &["install"]);
-            crate::run::generate(ide, "Install Packages", &launch, &root, None);
-            return Ok(());
+        if let Some(s) = starter {
+            open.push(PathBuf::from(s.open));
         }
-        if let (Some((title, args)), Some(program)) = (generator, program) {
-            let args: Vec<&str> = args.iter().map(String::as_str).collect();
-            let launch = daedalus_platform::ext::Launch::new(program, &args);
-            crate::run::generate(ide, title, &launch, &root, made.filter(|_| self.git));
-        }
+        let title = match (&generator, &starter) {
+            (Some((title, _)), _) => (*title).to_string(),
+            (None, Some(_)) => format!("Set up {name}"),
+            _ => "Commands".to_string(),
+        };
+        let setup = daedalus_platform::windows::Setup {
+            open,
+            title,
+            script: crate::run::script(&self.commands),
+            git_when: made.filter(|_| self.git && generator.is_some()).unwrap_or("").into(),
+        };
+        setup.save(&ide.env.config, &root)?;
+        ide.open_project(&root);
         Ok(())
     }
 
@@ -957,8 +1105,8 @@ impl NewProject {
             _ => "",
         };
         for (by_generator, title, about) in [
-            (false, "Daedalus".to_string(), s.about.to_string()),
             (true, format!("{name}'s generator"), s.generator.to_string()),
+            (false, "Daedalus".to_string(), s.about.to_string()),
         ] {
             let on = self.by_generator == by_generator;
             let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
@@ -1052,6 +1200,7 @@ impl Dialog for NewProject {
         // The page takes the width there is beside the list.
         let width = (ui.ctx().content_rect().width() - 32.0).min(720.0);
         let page = (width - 40.0 - 230.0 - 12.0 - 8.0).max(200.0);
+        self.sync_commands(ide);
         let keep = modal(ui, "new project", width, "New Project", |ui| {
             let p = theme::p();
             ui.horizontal_top(|ui| {
@@ -1110,38 +1259,45 @@ impl Dialog for NewProject {
                         Start::Generator(i) => ide.registry.generators.get(i).map_or("", |g| g.description),
                     };
                     ui.add(egui::Label::new(RichText::new(about).color(p.dim)).wrap());
+                    // The commands, as the tools' own documentation gives them: they run in
+                    // the Terminal, and the user may add their own before or after.
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        name_label(ui, "Commands");
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if icon_button(ui, "copy", "Copy the commands, to run them by hand", false).clicked() {
+                                ui.ctx().copy_text(self.commands.clone());
+                            }
+                        });
+                    });
+                    let rows = self.commands.lines().count().clamp(2, 6);
+                    let id = Id::unique("project commands");
+                    let hint = "Commands of your own, one a line";
+                    if crate::widgets::code_field(ui, id, &mut self.commands, hint, page, rows).changed() {
+                        self.error.clear();
+                    }
+                    let how = if self.starter(ide).is_some() {
+                        "Daedalus writes the project; then these run in the Terminal, in the new folder, one after the other, and stop at the first that fails."
+                    } else if self.generator_line(ide).is_some() {
+                        "They run in the Terminal, in the new folder, one after the other, and stop at the first that fails. Answer the generator's questions there."
+                    } else {
+                        "Run in the Terminal, in the new folder, once it is open; one after the other, stopping at the first that fails."
+                    };
+                    ui.add(egui::Label::new(RichText::new(how).color(p.faint).font(theme::ui(12.0))).wrap());
                     if let Start::Generator(i) = self.start
                         && let Some(g) = ide.registry.generators.get(i)
+                        && crate::widgets::link(ui, &format!("About {}", g.name)).clicked()
                     {
-                        // The very command, as the tool's own documentation gives it: to run
-                        // here, or to copy and run by hand.
-                        if let Some((_, args)) = self.generator_line(ide) {
-                            let line = format!("{} {}", self.manager, args.join(" "));
-                            ui.horizontal(|ui| {
-                                let ink = if self.starter(ide).is_some() { p.dim } else { p.text };
-                                ui.add(egui::Label::new(RichText::new(&line).font(theme::mono(12.0)).color(ink)).wrap());
-                                if icon_button(ui, "copy", "Copy the generator's command", false).clicked() {
-                                    ui.ctx().copy_text(line.clone());
-                                }
-                            });
-                        }
-                        let how = if self.starter(ide).is_some() {
-                            "Daedalus writes the project, then installs its packages in the Terminal. To run the generator by hand, copy its command.".to_string()
-                        } else {
-                            "It runs in the Terminal, in the new folder; answer its questions there if it asks any.".into()
-                        };
-                        ui.add(
-                            egui::Label::new(RichText::new(how).color(p.faint).font(theme::ui(12.0))).wrap(),
-                        );
-                        if crate::widgets::link(ui, &format!("About {}", g.name)).clicked() {
-                            ui.ctx().open_url(egui::OpenUrl::new_tab(g.site));
-                        }
+                        ui.ctx().open_url(egui::OpenUrl::new_tab(g.site));
                     }
                     error(ui, &self.error);
                 });
             });
+            // Enter makes a new line in the commands; Ctrl+Enter creates from there too.
+            let in_commands = ui.memory(|m| m.has_focus(Id::unique("project commands")));
+            let ctrl_enter = ui.input(|i| i.modifiers.command && i.key_pressed(Key::Enter));
             buttons(ui, |ui| {
-                done = button(ui, "Create", Look::Main).clicked() || entered(ui)
+                done = button(ui, "Create", Look::Main).clicked() || (entered(ui) && !in_commands) || ctrl_enter
             });
         });
         if browse {
@@ -1155,11 +1311,13 @@ impl Dialog for NewProject {
             let (name, start, manager, git) = (self.name.clone(), self.start, self.manager, self.git);
             let (by_generator, description, author) =
                 (self.by_generator, self.description.clone(), self.author.clone());
+            let (commands, line, commands_for) = (self.commands.clone(), self.line.clone(), self.commands_for.clone());
             ide.dialogs
                 .push(Box::new(Folder::new("Location", "Choose", &from, move |ide, p| {
                     let mut n = Self::new(ide);
                     (n.name, n.place, n.start, n.manager, n.git) = (name.clone(), p.into(), start, manager, git);
                     (n.by_generator, n.description, n.author) = (by_generator, description.clone(), author.clone());
+                    (n.commands, n.line, n.commands_for) = (commands.clone(), line.clone(), commands_for.clone());
                     ide.dialogs.push(Box::new(n));
                 })));
             return false;
@@ -3026,6 +3184,21 @@ fn system(ui: &mut Ui, ide: &mut Ide) {
     name_label(ui, "Startup");
     check(ui, &mut s.reopen_project, "Open the last project when the IDE starts");
     check(ui, &mut s.splash, "Show the splash screen while the IDE starts");
+    ui.add_space(8.0);
+    name_label(ui, "Open a project, while another is open, in");
+    let mut way: &str = match s.open_project_in.as_str() {
+        "this" => "this",
+        "new" => "new",
+        _ => "ask",
+    };
+    choice(
+        ui,
+        &mut way,
+        &[("this", "This window"), ("new", "A new window"), ("ask", "Ask")],
+    );
+    if way != s.open_project_in {
+        s.open_project_in = way.to_string();
+    }
     ui.add_space(8.0);
     name_label(ui, "Saving files");
     check(

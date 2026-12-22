@@ -43,7 +43,7 @@ pub struct Console {
     pub keep: bool,
     /// A folder to make a Git repository in when it ends, if a project was made there.
     /// The folder to start Git in once the file named beside it is there.
-    pub then_git: Option<(PathBuf, &'static str)>,
+    pub then_git: Option<(PathBuf, String)>,
 }
 
 /// Something in the output that can be opened.

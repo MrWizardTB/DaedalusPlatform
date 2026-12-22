@@ -151,6 +151,41 @@ pub fn field(ui: &mut Ui, id: Id, value: &mut String, hint: &str, width: f32) ->
     line(ui, id, value, hint, width, false)
 }
 
+/// A field of several lines, in the code font, framed as the one-line fields are.
+pub fn code_field(ui: &mut Ui, id: Id, value: &mut String, hint: &str, width: f32, rows: usize) -> Response {
+    let p = theme::p();
+    let focused = ui.memory(|m| m.has_focus(id));
+    let edge = if focused {
+        Stroke::new(1.5, p.focus)
+    } else {
+        Stroke::new(1.0, p.field_edge)
+    };
+    let frame = Frame::new()
+        .fill(p.field)
+        .stroke(edge)
+        .corner_radius(theme::R_FIELD)
+        .inner_margin(Margin::symmetric(8, 6));
+    // Each sign on its own, as in the editor without ligatures: `--yes` is two hyphens.
+    let mut layouter = |ui: &Ui, text: &dyn egui::TextBuffer, wrap: f32| {
+        let mut job = egui::text::LayoutJob::default();
+        let format = egui::TextFormat::simple(theme::mono(12.0), p.text);
+        theme::append_code(&mut job, text.as_str(), format, false);
+        job.wrap.max_width = wrap;
+        ui.fonts_mut(|f| f.layout_job(job))
+    };
+    TextEdit::multiline(value)
+        .id(id)
+        .font(theme::mono(12.0))
+        .hint_text(egui::RichText::new(hint).color(p.faint).font(theme::ui(12.5)))
+        .desired_rows(rows)
+        .desired_width(width - 16.0)
+        .frame(frame)
+        .layouter(&mut layouter)
+        .show(ui)
+        .response
+        .response
+}
+
 /// A field that shows dots instead of what is typed.
 pub fn secret(ui: &mut Ui, id: Id, value: &mut String, hint: &str, width: f32) -> Response {
     line(ui, id, value, hint, width, true)

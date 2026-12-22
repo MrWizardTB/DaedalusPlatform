@@ -208,7 +208,7 @@ fn restore_under_pointer(ui: &Ui, ide: &Ide) {
         way: None,
         from: at,
         window,
-        screen_from: crate::scale::pointer_on_screen(),
+        screen_from: crate::desktop::pointer_on_screen(),
     };
     ui.ctx().data_mut(|d| d.insert_temp(grab_id(), g));
 }
@@ -230,7 +230,7 @@ fn grab(ui: &Ui, way: Option<ResizeDirection>) {
             way,
             from: window.min + q.to_vec2(),
             window,
-            screen_from: crate::scale::pointer_on_screen().map(|p| p - (now - q) * ppp),
+            screen_from: crate::desktop::pointer_on_screen().map(|p| p - (now - q) * ppp),
         };
         ui.ctx().data_mut(|d| d.insert_temp(grab_id(), g));
     }
@@ -272,7 +272,7 @@ pub fn follow(ui: &Ui) {
     // From the pointer on the screen when the X server can tell it; the window's own
     // place lags behind the commands that move it, and a move from it swings back.
     let ppp = ui.ctx().pixels_per_point();
-    let d = match (g.screen_from, crate::scale::pointer_on_screen()) {
+    let d = match (g.screen_from, crate::desktop::pointer_on_screen()) {
         (Some(from), Some(at)) => {
             // Asked every frame while held, not only when an event came.
             ui.ctx().request_repaint();

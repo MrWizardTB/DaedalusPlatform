@@ -142,6 +142,11 @@ pub struct Ide {
     pub ctx: egui::Context,
     pub env: Env,
     pub settings: Settings,
+    /// The settings as they were last read or saved: what this window changed since is
+    /// what it saves, on top of what other windows saved.
+    pub settings_base: Settings,
+    /// When the settings file was last read or written by this window.
+    pub settings_time: Option<std::time::SystemTime>,
     pub memory: Memory,
     pub registry: Arc<Registry>,
     pub syntaxes: Arc<Syntaxes>,
@@ -240,9 +245,39 @@ pub struct Setup {
     pub plugins: Vec<crate::plugins::PluginInfo>,
 }
 
+fn settings_time(config: &Path) -> Option<std::time::SystemTime> {
+    std::fs::metadata(config.join("settings.toml"))
+        .and_then(|m| m.modified())
+        .ok()
+}
+
 impl Ide {
+    /// What New Project left for this project: its files open, its commands in the
+    /// Terminal. In whichever window opens it.
+    fn run_setup(&mut self) {
+        let Some(root) = self.project.as_ref().map(|p| p.root.clone()) else {
+            return;
+        };
+        let Some(s) = daedalus_platform::windows::Setup::take(&self.env.config, &root) else {
+            return;
+        };
+        for f in &s.open {
+            self.open(&root.join(f));
+        }
+        if s.script.trim().is_empty() {
+            return;
+        }
+        let Some(sh) = self.env.find("sh") else {
+            self.note(Tone::Error, "The commands did not run", "No shell (sh) was found.");
+            return;
+        };
+        let when = (!s.git_when.is_empty()).then_some(s.git_when.as_str());
+        crate::run::run_script(self, &s.title, &sh, &s.script, &root, when);
+    }
+
     pub fn new(ctx: egui::Context, env: Env, s: Setup) -> Self {
         let settings = Settings::load(&env.config);
+        let read_at = settings_time(&env.config);
         let memory = Memory::load(&env.config);
         let wake = ctx.clone();
         let syntaxes = Syntaxes::new(&s.registry);
@@ -256,6 +291,8 @@ impl Ide {
             tile_small: s.tile_small,
             ctx,
             env,
+            settings_base: settings.clone(),
+            settings_time: read_at,
             settings,
             memory,
             registry: Arc::new(s.registry),
@@ -322,6 +359,7 @@ impl Ide {
             closed: Vec::new(),
         };
         ide.apply_look();
+        daedalus_platform::windows::register(&ide.env.config, None);
         let home = ide.env.home.clone();
         ide.jobs.run(
             move || Env::shell_path(&home),
@@ -453,9 +491,35 @@ impl Ide {
     }
 
     pub fn save_settings(&mut self) {
+        match self.settings.save_changes(&self.settings_base, &self.env.config) {
+            Ok(merged) => {
+                // What another window changed meanwhile shows here too.
+                let others = merged != self.settings;
+                self.settings = merged.clone();
+                self.settings_base = merged;
+                self.settings_time = settings_time(&self.env.config);
+                if others {
+                    self.apply_look();
+                }
+            }
+            Err(e) => self.note(Tone::Error, "The settings were not saved", &e),
+        }
         self.keymap = Keymap::new(&self.actions, &self.settings.keymap);
-        if let Err(e) = self.settings.save(&self.env.config) {
-            self.note(Tone::Error, "The settings were not saved", &e);
+    }
+
+    /// Another window saved its settings: this one takes them.
+    pub fn settings_from_disk(&mut self) {
+        let now = settings_time(&self.env.config);
+        if now == self.settings_time {
+            return;
+        }
+        self.settings_time = now;
+        let read = Settings::load(&self.env.config);
+        if read != self.settings {
+            self.settings = read.clone();
+            self.settings_base = read;
+            self.keymap = Keymap::new(&self.actions, &self.settings.keymap);
+            self.apply_look();
         }
     }
 
@@ -523,11 +587,48 @@ impl Ide {
 
     // ---- projects -----------------------------------------------------------
 
+    /// Opens a project: in this window, or a new one, as the user chose. A project that
+    /// another window has open comes to the front there instead.
     pub fn open_project(&mut self, root: &Path) {
+        let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+        if self.project.as_ref().is_some_and(|p| p.root == root) {
+            return;
+        }
+        if let Some(pid) = daedalus_platform::windows::window_with(&self.env.config, &root) {
+            if !crate::desktop::raise_window_of(pid) {
+                self.note(
+                    Tone::Info,
+                    "The project is open in another window",
+                    &self.env.short(&root),
+                );
+            }
+            return;
+        }
+        if self.project.is_none() {
+            return self.open_project_here(&root);
+        }
+        match self.settings.open_project_in.as_str() {
+            "this" => self.open_project_here(&root),
+            "new" => self.open_in_new_window(&root),
+            _ => self.dialogs.push(Box::new(crate::dialogs::OpenWhere::new(&root))),
+        }
+    }
+
+    /// In a window of its own: another program, which outlives this one.
+    pub fn open_in_new_window(&mut self, root: &Path) {
+        // What the new window reads (trust, recent projects) is on disk first.
+        self.memory.opened(root);
+        self.remember();
+        if let Err(e) = daedalus_platform::process::start_window(&[root.as_os_str().to_owned()]) {
+            self.note(Tone::Error, "The project was not opened", &e);
+        }
+    }
+
+    pub fn open_project_here(&mut self, root: &Path) {
         let project = match Project::open(root) {
             Ok(p) => p,
             Err(e) => {
-                self.memory.recent.retain(|r| r != root);
+                self.memory.forget(root);
                 self.note(Tone::Error, "The project was not opened", &e);
                 return;
             }
@@ -571,6 +672,8 @@ impl Ide {
         self.forward.clear();
         self.files_changed();
         self.remember();
+        daedalus_platform::windows::register(&self.env.config, self.project.as_ref().map(|p| p.root.as_path()));
+        self.run_setup();
         if !self.trusted {
             self.dialogs.push(Box::new(crate::dialogs::Trust));
         }
@@ -602,6 +705,7 @@ impl Ide {
         self.set_zen(false);
         self.last_edit = None;
         self.closed.clear();
+        daedalus_platform::windows::register(&self.env.config, None);
         true
     }
 

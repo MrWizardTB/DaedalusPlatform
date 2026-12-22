@@ -18,5 +18,6 @@ pub mod settings;
 pub mod syntax;
 pub mod themes;
 pub mod vt;
+pub mod windows;
 
 pub use daedalus_text as text;
