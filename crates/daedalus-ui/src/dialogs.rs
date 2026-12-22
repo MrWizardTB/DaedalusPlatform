@@ -602,7 +602,8 @@ impl NewProject {
             .registry
             .package_managers
             .iter()
-            .find(|m| m.id == ide.settings.package_manager)
+            // The one chosen in Settings, if it is installed; else the first installed.
+            .find(|m| m.id == ide.settings.package_manager && ide.env.find(m.id).is_some())
             .or_else(|| {
                 ide.registry
                     .package_managers
@@ -2234,6 +2235,9 @@ pub fn choice<T: PartialEq + Copy>(ui: &mut Ui, now: &mut T, all: &[(T, &str)]) 
                 );
             }
             ui.painter().galley(r.center() - g.size() / 2.0, g, p.text);
+            if resp.gained_focus() {
+                resp.scroll_to_me(None);
+            }
             resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, *name));
             if resp.clicked() {
                 *now = *v;

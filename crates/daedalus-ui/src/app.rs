@@ -278,10 +278,6 @@ impl Boot {
 
     fn open_project(&mut self) {
         let Some(ide) = self.ide.as_mut() else { return };
-        if !ide.settings.started {
-            let setup = crate::setup::Setup::new(ide);
-            ide.dialogs.push(Box::new(setup));
-        }
         match self.open.take() {
             Some(p) if p.is_dir() => ide.open_project(&p),
             Some(p) => {
@@ -300,6 +296,11 @@ impl Boot {
                     ide.open_project(&p);
                 }
             }
+        }
+        // Last, so it comes first: the project's own questions (Trust) follow Setup.
+        if !ide.settings.started {
+            let setup = crate::setup::Setup::new(ide);
+            ide.dialogs.push(Box::new(setup));
         }
     }
 
@@ -333,8 +334,11 @@ fn grow(ui: &Ui, ide: &Ide) {
     // Sizes are kept in pixels of the screen; commands are in points of now.
     let zoom = ui.ctx().zoom_factor();
     let mut size = egui::Vec2::from(ide.memory.window.unwrap_or(WINDOW)) / zoom;
-    // Never larger than the screen: a small laptop gets the IDE whole.
-    if let Some(m) = ui.input(|i| i.viewport().monitor_size) {
+    // Never larger than the screen: a small laptop gets the IDE whole. A size that
+    // fits is kept as it was.
+    if let Some(m) = ui.input(|i| i.viewport().monitor_size)
+        && (size.x > m.x || size.y > m.y)
+    {
         size = size.min(m * FIT);
     }
     ui.send_viewport_cmd(ViewportCommand::MinInnerSize(egui::Vec2::from(SMALLEST) / zoom));

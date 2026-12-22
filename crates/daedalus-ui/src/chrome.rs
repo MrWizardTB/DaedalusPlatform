@@ -33,7 +33,12 @@ pub fn title_bar(ui: &mut Ui, ide: &Ide, bar: Rect) -> Rect {
     }
     let buttons = Rect::from_min_max(pos2(bar.right() - BUTTON * 3.0, bar.top()), bar.max);
     let rest = Rect::from_min_max(bar.min, pos2(buttons.left(), bar.bottom()));
-    let drag = ui.interact(rest, Id::unique("move the window"), Sense::click_and_drag());
+    // Setup draws a title bar over the page's own: one for each layer.
+    let drag = ui.interact(
+        rest,
+        Id::unique(("move the window", ui.layer_id())),
+        Sense::click_and_drag(),
+    );
     if drag.double_clicked() {
         ui.send_viewport_cmd(ViewportCommand::Maximized(!maximized(ui)));
     } else if drag.drag_started() && maximized(ui) && !asks_window_manager() {
@@ -63,7 +68,7 @@ fn window_buttons(ui: &mut Ui, area: Rect) {
             pos2(area.left() + n as f32 * BUTTON, area.top()),
             vec2(BUTTON, area.height()),
         );
-        let resp = ui.interact(r, Id::unique(("window button", kind)), Sense::click());
+        let resp = ui.interact(r, Id::unique(("window button", kind, ui.layer_id())), Sense::click());
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
         let close = kind == 2;
         let ink = if resp.hovered() {

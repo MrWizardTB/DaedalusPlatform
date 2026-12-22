@@ -225,6 +225,9 @@ pub fn check(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
             .rect_stroke(b.expand(2.0), 5.0, Stroke::new(1.5, p.focus), StrokeKind::Inside);
     }
     let at = pos2(rect.left() + 24.0, rect.center().y - g.size().y / 2.0);
+    if r.gained_focus() {
+        r.scroll_to_me(None);
+    }
     mark_found(ui, under, label, at, &theme::ui(13.0));
     ui.painter().galley(at, g, p.text);
     r.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, *on, label));

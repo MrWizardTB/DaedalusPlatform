@@ -35,6 +35,8 @@ pub struct Setup {
     was: git::Identity,
     now: git::Identity,
     git: Option<String>,
+    /// The settings as they were when Setup began: Skip puts them back.
+    settings_were: daedalus_platform::settings::Settings,
     /// The plugins that were off when Setup began: a change needs a restart.
     plugins_were: Vec<String>,
     error: String,
@@ -50,6 +52,7 @@ impl Setup {
             now: was.clone(),
             was,
             git: git::version(&ide.env),
+            settings_were: ide.settings.clone(),
             plugins_were: ide.settings.disabled_plugins.clone(),
             error: String::new(),
             first: true,
@@ -81,10 +84,10 @@ impl Setup {
         true
     }
 
-    /// Ends Setup without writing Git's settings or changing plugins. The look stays as
-    /// it was chosen, since it already shows.
+    /// Ends Setup with the settings as they were when it began: nothing chosen in it is
+    /// kept, and Git's settings are not written.
     fn skip(&mut self, ide: &mut Ide) {
-        ide.settings.disabled_plugins = self.plugins_were.clone();
+        ide.settings = self.settings_were.clone();
         ide.settings.started = true;
         ide.apply_look();
         ide.save_settings();
@@ -160,6 +163,9 @@ impl Dialog for Setup {
             .backdrop_color(GROUND)
             .show(ui.ctx(), |ui| {
                 let (all, _) = ui.allocate_exact_size(screen.size(), Sense::hover());
+                // The window's own title bar is under Setup: its buttons and the space that
+                // moves the window are drawn here too.
+                crate::chrome::title_bar(ui, ide, Rect::from_min_size(all.min, vec2(all.width(), 36.0)));
                 // Wide enough: the steps and the maze on the left, as on the splash.
                 let side = if all.width() >= 820.0 { 300.0 } else { 0.0 };
                 if side > 0.0 {
@@ -316,8 +322,13 @@ impl Setup {
     fn look(&mut self, ui: &mut Ui, ide: &mut Ide) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 16.0;
+            // Two cards side by side, as wide as the page lets them be.
+            let w = ((ui.available_width() - 16.0) / 2.0).min(236.0);
             for (dark, which, name) in [(true, ThemeChoice::Dark, "Dark"), (false, ThemeChoice::Light, "Light")] {
-                let (r, resp) = ui.allocate_exact_size(vec2(236.0, 150.0), Sense::click());
+                let (r, resp) = ui.allocate_exact_size(vec2(w, w * 150.0 / 236.0), Sense::click());
+                if resp.gained_focus() {
+                    resp.scroll_to_me(None);
+                }
                 let system_is = ui.ctx().system_theme() != Some(egui::Theme::Light);
                 let on =
                     ide.settings.theme == which || (ide.settings.theme == ThemeChoice::System && system_is == dark);
@@ -422,11 +433,19 @@ impl Setup {
             ui.label(RichText::new("New projects use").color(SOFT));
             let mut now: &'static str = managers
                 .iter()
-                .find(|m| m.id == ide.settings.package_manager)
+                .zip(&found)
+                .find(|(m, f)| m.id == ide.settings.package_manager && **f)
+                .map(|(m, _)| m)
                 .or_else(|| managers.iter().zip(&found).find(|(_, f)| **f).map(|(m, _)| m))
                 .map_or("", |m| m.id);
             let was = now;
-            let all: Vec<(&'static str, &str)> = managers.iter().map(|m| (m.id, m.name)).collect();
+            // Only one that is installed can make projects.
+            let all: Vec<(&'static str, &str)> = managers
+                .iter()
+                .zip(&found)
+                .filter(|(_, f)| **f)
+                .map(|(m, _)| (m.id, m.name))
+                .collect();
             choice(ui, &mut now, &all);
             if now != was {
                 ide.settings.package_manager = now.to_string();
@@ -492,12 +511,13 @@ impl Setup {
         let mut then = None;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 14.0;
+            let w = ((ui.available_width() - 28.0) / 3.0).min(150.0);
             for (icon, name, id) in [
                 ("add", "New Project", "new-project"),
                 ("folder", "Open", "open"),
                 ("branch", "Clone Repository", "clone"),
             ] {
-                let (r, resp) = ui.allocate_exact_size(vec2(150.0, 112.0), Sense::click());
+                let (r, resp) = ui.allocate_exact_size(vec2(w, 112.0), Sense::click());
                 let fill = if resp.hovered() {
                     RAISED
                 } else {

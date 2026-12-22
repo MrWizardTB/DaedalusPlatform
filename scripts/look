@@ -5,11 +5,14 @@
 # MEMORY='open = [...]' for more of what the project remembers (open files, pinned tabs).
 # CONFIG=folder copies its files into the IDE's settings folder (saved connections and such).
 # WM=xfwm4 (or metacity) runs a window manager, to try moving, resizing and maximizing.
+# SAVED=folder gets the IDE's settings folder when it ends: CONFIG=folder starts the next
+# run from it, to see what a start leaves for the next one.
 set -u
 prog=$1 out=$2 open=$3; shift 3
 here=$(cd "$(dirname "$0")" && pwd)
 home=$(mktemp -d); app='' x='' wm=''
-trap 'kill $app 2>/dev/null; sleep .2; kill $wm $x 2>/dev/null; rm -rf "$home"' EXIT
+trap 'kill $app 2>/dev/null; sleep .2; kill $wm $x 2>/dev/null
+[ -n "${SAVED:-}" ] && mkdir -p "$SAVED" && cp -r "$c"/. "$SAVED"/; rm -rf "$home"' EXIT
 mkdir -p "$(dirname "$out")"
 real=$HOME PATH_ALL=${PATH_ALL:-$PATH}
 c=$home/.config/Daedalus/${PRODUCT:-Web1.0}; mkdir -p "$c"

@@ -109,7 +109,7 @@ pub fn changed(ide: &Ide) -> bool {
         .any(|p| p.loaded == ide.settings.disabled_plugins.iter().any(|d| d == p.id))
 }
 
-/// Closes the IDE as Exit does (unsaved files are asked about), then starts it again.
+/// Closes the IDE as Exit does (open files are saved first), then starts it again.
 pub fn restart(ide: &mut Ide) {
     ide.quit = true;
     ide.restart = true;
