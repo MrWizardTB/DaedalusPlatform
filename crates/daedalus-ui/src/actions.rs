@@ -388,6 +388,13 @@ pub fn all() -> Vec<Action> {
             i.save_settings();
         })
         .icon("sticky"),
+        a("soft-wrap", "Soft-Wrap This File", "View", "", |i| {
+            let all = i.settings.soft_wrap;
+            if let Some(e) = i.editor_mut() {
+                e.wrap = Some(!e.wrap.unwrap_or(all));
+            }
+        })
+        .when(|i| i.editor().is_some()),
         a("whitespace", "Show or Hide Whitespaces", "View", "", |i| {
             i.settings.show_whitespace = !i.settings.show_whitespace;
             i.save_settings();

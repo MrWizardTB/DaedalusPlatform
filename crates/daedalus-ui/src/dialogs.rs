@@ -2792,6 +2792,11 @@ fn editor(ui: &mut Ui, ide: &mut Ide) {
     check(ui, &mut s.show_whitespace, "Show spaces and tabs");
     check(
         ui,
+        &mut s.soft_wrap,
+        "Soft-wrap long lines (each file can be changed in View)",
+    );
+    check(
+        ui,
         &mut s.sticky_lines,
         "Keep the first line of a function in sight while scrolling",
     );

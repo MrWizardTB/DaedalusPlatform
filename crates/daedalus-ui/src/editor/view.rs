@@ -1,5 +1,6 @@
 //! Draws an editor and turns keys and the mouse into edits.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -14,7 +15,7 @@ use egui::{
     Response, Sense, Shape, Stroke, Ui, pos2, vec2,
 };
 
-use super::Editor;
+use super::{Editor, wrap};
 use crate::ide::Ide;
 use crate::{code, icons, markdown, theme, widgets};
 
@@ -31,34 +32,57 @@ struct Metrics {
     text: Rect,
 }
 
-/// A drawn line, and the hints between its characters: column and length.
+/// One row of a drawn line: all of it, or a piece when it wraps. The hints between
+/// its characters are column (in the row) and length; `start..end` are the columns
+/// of the line it shows.
 struct Line {
     galley: Arc<Galley>,
     hints: Vec<(usize, usize)>,
     y: f32,
+    start: usize,
+    end: usize,
+    /// The line's last row: the end of the line, folds and the author are drawn on it.
+    last: bool,
+    /// How far right the row begins: the later rows of a wrapped line are indented.
+    shift: f32,
 }
 
 impl Line {
     fn x(&self, col: usize, after_hint: bool) -> f32 {
+        let col = col.saturating_sub(self.start).min(self.end - self.start);
         let add: usize = self
             .hints
             .iter()
             .filter(|h| h.0 < col || (after_hint && h.0 == col))
             .map(|h| h.1)
             .sum();
-        self.galley
-            .pos_from_cursor(CCursor::new(CharIndex(col.min(MAX_LINE) + add)))
-            .left()
+        self.shift + self.galley.pos_from_cursor(CCursor::new(CharIndex(col + add))).left()
+    }
+
+    /// Where its text ends, from the left of the text area.
+    fn width(&self) -> f32 {
+        self.shift + self.galley.size().x
     }
 
     fn col(&self, x: f32) -> usize {
-        let mut i = self.galley.cursor_from_pos(vec2(x, 1.0)).index.0;
+        let mut i = self.galley.cursor_from_pos(vec2(x - self.shift, 1.0)).index.0;
         for (at, n) in &self.hints {
             if i > *at {
                 i = if i > at + n { i - n } else { *at };
             }
         }
-        i
+        // Past the end of a row that goes on below is its last character, not the next row.
+        let col = self.start + i;
+        if !self.last && col >= self.end {
+            self.end.saturating_sub(1).max(self.start)
+        } else {
+            col
+        }
+    }
+
+    /// Is the caret at this column drawn on this row? One at a break begins the next.
+    fn holds(&self, col: usize) -> bool {
+        self.start <= col && (col < self.end || self.last)
     }
 }
 
@@ -124,27 +148,13 @@ fn text_area(ui: &mut Ui, ed: &mut Editor, ide: &mut Ide, body: Rect) {
         keyboard(ui, ed, ide);
     }
 
-    // Which lines are on the screen.
-    let hidden = ed.hidden();
-    let gone: usize = hidden.iter().map(ExactSizeIterator::len).sum();
-    let rows = ed.buffer.len_lines() - gone;
-    let line_of = |row: usize| {
-        let mut l = row;
-        for h in &hidden {
-            if l >= h.start {
-                l += h.len();
-            }
-        }
-        l
-    };
-    let row_of = |line: usize| {
-        line - hidden
-            .iter()
-            .map(|h| h.end.min(line).saturating_sub(h.start.min(line)))
-            .sum::<usize>()
-    };
+    // Which lines are on the screen, and on how many rows each.
+    let wrapping = ed.wrap.unwrap_or(ide.settings.soft_wrap);
+    let width = wrapping.then(|| wrap_width(&m, cw));
+    let map = rows_of(ui, ed, width, size, m.row);
+    let total = map.total();
     let view = m.text.height();
-    let most = (rows as f32 * m.row - view * 0.5).max(0.0);
+    let most = (total as f32 * m.row - view * 0.5).max(0.0);
 
     if r.contains_pointer() || ui.rect_contains_pointer(body) {
         let d = ui.input(egui::InputState::smooth_scroll_delta);
@@ -170,7 +180,7 @@ fn text_area(ui: &mut Ui, ed: &mut Editor, ide: &mut Ide, body: Rect) {
         } else {
             0.0
         };
-        let y = row_of(line) as f32 * m.row;
+        let y = map.row_of(line, col) as f32 * m.row;
         let mut to = ed.scroll;
         let far = y < ed.scroll.y - view || y > ed.scroll.y + view * 2.0;
         if far {
@@ -180,8 +190,11 @@ fn text_area(ui: &mut Ui, ed: &mut Editor, ide: &mut Ide, body: Rect) {
         } else if y + m.row * 2.5 > to.y + view {
             to.y = y + m.row * 2.5 - view;
         }
+        // Wrapped lines need no scrolling sideways.
         let x = col as f32 * cw;
-        if x < to.x + cw * 2.0 {
+        if wrapping {
+            to.x = 0.0;
+        } else if x < to.x + cw * 2.0 {
             to.x = x - cw * 8.0;
         } else if x + cw * 4.0 > to.x + m.text.width() {
             to.x = x + cw * 12.0 - m.text.width();
@@ -189,10 +202,11 @@ fn text_area(ui: &mut Ui, ed: &mut Editor, ide: &mut Ide, body: Rect) {
         ed.scroll = to;
     }
     ed.scroll.y = ed.scroll.y.clamp(0.0, most);
-    ed.scroll.x = ed.scroll.x.max(0.0);
+    ed.scroll.x = if wrapping { 0.0 } else { ed.scroll.x.max(0.0) };
     let first = (ed.scroll.y / m.row) as usize;
-    let last = (((ed.scroll.y + view) / m.row) as usize + 1).min(rows);
-    let lines: Vec<usize> = (first..last).map(line_of).collect();
+    let last = (((ed.scroll.y + view) / m.row) as usize + 1).min(total);
+    let mut lines: Vec<usize> = (first..last).map(|r| map.line_at(r).0).collect();
+    lines.dedup();
     let (from, to) = (lines.first().copied().unwrap_or(0), lines.last().copied().unwrap_or(0));
     ed.visible = from..to + 1;
 
@@ -202,22 +216,31 @@ fn text_area(ui: &mut Ui, ed: &mut Editor, ide: &mut Ide, body: Rect) {
         Vec::new()
     };
     color_tokens(ed, from, to);
+    // One entry for each row on the screen; a wrapped line has several.
     let rows: Vec<(usize, Line)> = lines
         .iter()
-        .enumerate()
-        .map(|(i, &l)| {
-            let y = m.text.top() + (first + i) as f32 * m.row - ed.scroll.y;
-            (l, line(ui, ed, l, y.round(), &m))
+        .flat_map(|&l| {
+            let at = map.row_of(l, 0);
+            let y = m.text.top() + at as f32 * m.row - ed.scroll.y;
+            line(ui, ed, l, y.round(), &m, &map.starts(l), map.indent(l))
+                .into_iter()
+                .enumerate()
+                .filter(move |(k, _)| (first..last).contains(&(at + k)))
+                .map(move |(_, r)| (l, r))
         })
         .collect();
     let left = m.text.left() - ed.scroll.x;
-    let widest = rows.iter().map(|(_, l)| l.galley.size().x).fold(0.0, f32::max);
+    let widest = if wrapping {
+        0.0
+    } else {
+        rows.iter().map(|(_, l)| l.width()).fold(0.0, f32::max)
+    };
     ed.scroll.x = ed
         .scroll
         .x
         .min((widest + cw * 8.0 - m.text.width()).max(ed.scroll.x - 1.0).max(0.0));
     let at = |line: usize, col: usize, after: bool| {
-        let l = rows.iter().find(|r| r.0 == line)?;
+        let l = rows.iter().find(|r| r.0 == line && r.1.holds(col))?;
         Some(pos2(left + l.1.x(col, after), l.1.y))
     };
 
@@ -250,11 +273,23 @@ fn text_area(ui: &mut Ui, ed: &mut Editor, ide: &mut Ide, body: Rect) {
     let paint_range = |start: usize, end: usize, c: Color32, round: f32| {
         let ((l0, c0), (l1, c1)) = (ed.buffer.line_col(start), ed.buffer.line_col(end));
         for (l, line) in rows.iter().filter(|r| (l0..=l1).contains(&r.0)) {
-            let x0 = if *l == l0 { line.x(c0, true) } else { 0.0 };
-            let x1 = if *l == l1 {
-                line.x(c1, false).max(x0)
+            // The part of the range on this row of the line.
+            let from = if *l == l0 { c0 } else { 0 };
+            let till = (*l == l1).then_some(c1);
+            if (!line.last && from >= line.end) || till.is_some_and(|t| t < line.start || (t == line.start && from < t))
+            {
+                continue;
+            }
+            let x0 = if *l == l0 && from >= line.start {
+                line.x(from, true)
             } else {
-                line.galley.size().x + cw * 0.6
+                line.shift
+            };
+            let x1 = match till {
+                Some(t) if line.last || t < line.end => line.x(t, false).max(x0),
+                // It goes on to the next row of the line, or past its end.
+                _ if !line.last => line.width(),
+                _ => line.width() + cw * 0.6,
             };
             if x1 > x0 {
                 let q = Rect::from_min_max(pos2(left + x0, line.y), pos2(left + x1, line.y + m.row));
@@ -296,15 +331,15 @@ fn text_area(ui: &mut Ui, ed: &mut Editor, ide: &mut Ide, body: Rect) {
                 .pos_from_cursor(CCursor::new(CharIndex(hint_index(line, *at) + n)))
                 .left();
             let q = Rect::from_min_max(
-                pos2(left + x0 + 1.0, line.y + 2.0),
-                pos2(left + x1 - 1.0, line.y + m.row - 2.0),
+                pos2(left + line.shift + x0 + 1.0, line.y + 2.0),
+                pos2(left + line.shift + x1 - 1.0, line.y + m.row - 2.0),
             );
             painter.rect_filled(q, 4.0, p.hint_ground);
         }
         let y = line.y + (m.row - line.galley.size().y) / 2.0;
-        painter.galley(pos2(left, y), line.galley.clone(), p.text);
-        if ed.folded.contains(l) {
-            let x = left + line.galley.size().x + 6.0;
+        painter.galley(pos2(left + line.shift, y), line.galley.clone(), p.text);
+        if line.last && ed.folded.contains(l) {
+            let x = left + line.width() + 6.0;
             let q = Rect::from_min_size(pos2(x, line.y + 3.0), vec2(cw * 3.0 + 6.0, m.row - 6.0));
             painter.rect_filled(q, 4.0, p.selected_idle);
             painter.text(
@@ -326,10 +361,10 @@ fn text_area(ui: &mut Ui, ed: &mut Editor, ide: &mut Ide, body: Rect) {
     squiggles(&painter, ed, &rows, left, m.row);
     if ide.settings.line_authors
         && !main.has_selection()
-        && let (Some(b), Some((_, line))) = (ed.author(), rows.iter().find(|r| r.0 == caret_line))
+        && let (Some(b), Some((_, line))) = (ed.author(), rows.iter().find(|r| r.0 == caret_line && r.1.last))
     {
         let words = format!("{}, {}  ·  {}", b.author, git::ago(b.time), b.summary);
-        let x = left + line.galley.size().x + cw * 5.0;
+        let x = left + line.width() + cw * 5.0;
         let room = body.right() - 24.0 - x;
         if room > cw * 12.0 {
             let y = line.y + m.row / 2.0;
@@ -381,11 +416,12 @@ fn text_area(ui: &mut Ui, ed: &mut Editor, ide: &mut Ide, body: Rect) {
 
     // ---- mouse -------------------------------------------------------------
     let hit = |q: Pos2| -> Option<usize> {
-        let row = (((q.y - m.text.top() + ed.scroll.y) / m.row).max(0.0) as usize).min(rows_total(ed, gone) - 1);
-        let l = line_of(row);
-        let col = match rows.iter().find(|r| r.0 == l) {
+        let row = (((q.y - m.text.top() + ed.scroll.y) / m.row).max(0.0) as usize).min(total - 1);
+        let (l, k) = map.line_at(row);
+        let start = map.starts(l).get(k).copied().unwrap_or(0);
+        let col = match rows.iter().find(|r| r.0 == l && r.1.start == start) {
             Some((_, line)) => line.col(q.x - left),
-            None => 0,
+            None => start,
         };
         Some(ed.buffer.pos(l, col))
     };
@@ -417,7 +453,7 @@ fn text_area(ui: &mut Ui, ed: &mut Editor, ide: &mut Ide, body: Rect) {
         let cover = Rect::from_min_max(pos2(l - 4.0, row.top()), pos2(body.right(), row.bottom()));
         ui.painter().rect_filled(cover, 0.0, ground);
     }
-    let bar = scroll_bars(ui, ed, id, body, &m, rows_total(ed, gone), most, widest);
+    let bar = scroll_bars(ui, ed, id, body, &m, &map, most, widest);
     corner(ui, ed, ide, body, bar);
     hover(ui, ed, ide, over, &rows, left, m.row);
     if let Some(q) = caret {
@@ -473,7 +509,10 @@ fn draw_sticky(ui: &Ui, ed: &mut Editor, sticky: &[usize], m: &Metrics, body: Re
         }
         // Each line is coloured on its own, however far up its block began.
         color_tokens(ed, l, l);
-        let shown = line(ui, ed, l, y, m);
+        let starts = ed.rows.as_ref().map_or_else(|| vec![0], |r| r.starts(l));
+        let Some(shown) = line(ui, ed, l, y, m, &starts, 0.0).into_iter().next() else {
+            continue;
+        };
         code.galley(
             pos2(left, y + (m.row - shown.galley.size().y) / 2.0),
             shown.galley.clone(),
@@ -509,8 +548,105 @@ fn draw_sticky(ui: &Ui, ed: &mut Editor, sticky: &[usize], m: &Metrics, body: Re
     }
 }
 
-fn rows_total(ed: &Editor, gone: usize) -> usize {
-    (ed.buffer.len_lines() - gone).max(1)
+/// The width long lines break at: the text area, less room for the scroll bar.
+fn wrap_width(m: &Metrics, cw: f32) -> f32 {
+    (m.text.width() - cw - 14.0).max(cw * 20.0)
+}
+
+/// Where every line is on screen, for a text width (`None` without wrapping). Made
+/// again only when the text, the folds, the width, the font or the hints change.
+/// When only the width changed, the line at the top stays at the top.
+fn rows_of(ui: &Ui, ed: &mut Editor, width: Option<f32>, size: f32, row: f32) -> Arc<wrap::Rows> {
+    let key = wrap::Key {
+        version: ed.buffer.version(),
+        hidden: ed.hidden(),
+        width: width.map_or(0, |w| (w * 100.0) as u32).max(u32::from(width.is_some())),
+        size: (size * 100.0) as u32,
+        hints: if width.is_some() {
+            (ed.hints_for, ed.colors_for, ed.hints.len() + ed.colors.len())
+        } else {
+            (None, None, 0)
+        },
+    };
+    if let Some(r) = ed.rows.as_ref().filter(|r| r.key == key) {
+        return r.clone();
+    }
+    let top = ed
+        .rows
+        .as_ref()
+        .filter(|r| r.key.width != key.width)
+        .map(|r| r.line_at((ed.scroll.y / row) as usize).0);
+    let rows = Arc::new(match width {
+        None => wrap::Rows::new(key, ed.buffer.len_lines(), |_| (Vec::new(), 0.0)),
+        Some(w) => {
+            let (code, small) = (theme::mono(size), theme::mono(size * 0.86));
+            // What stands before a column of each line: hints and colour boxes.
+            let mut before: HashMap<usize, Vec<(usize, String)>> = HashMap::new();
+            let rope = ed.buffer.rope();
+            for h in &ed.hints {
+                let col = h.pos.at(&ed.buffer) - rope.line_to_char(h.pos.line);
+                let label: String = h.label.trim().chars().take(40).collect();
+                before.entry(h.pos.line).or_default().push((col, format!(" {label} ")));
+            }
+            for c in &ed.colors {
+                let col = c.pos.at(&ed.buffer) - rope.line_to_char(c.pos.line);
+                before.entry(c.pos.line).or_default().push((col, "■ ".into()));
+            }
+            ui.fonts_mut(|f| {
+                let ascii: Vec<f32> = (0..128u8).map(|b| f.glyph_width(&code, char::from(b))).collect();
+                let mut other: HashMap<char, f32> = HashMap::new();
+                let hints: HashMap<usize, Vec<(usize, f32)>> = before
+                    .into_iter()
+                    .map(|(l, list)| {
+                        let w = list
+                            .into_iter()
+                            .map(|(col, s)| (col, s.chars().map(|c| f.glyph_width(&small, c)).sum()))
+                            .collect();
+                        (l, w)
+                    })
+                    .collect();
+                // The widest a character of plain text can be: a line surely shorter
+                // than the width is not measured letter by letter.
+                let widest = ascii[32..127].iter().copied().fold(0.0, f32::max);
+                let tab = ascii[9];
+                let rope = ed.buffer.rope();
+                wrap::Rows::new(key, ed.buffer.len_lines(), |l| {
+                    // Tabs and letters outside plain text are measured; the rest is at most `widest`.
+                    let (mut most, mut plain) = (0.0, true);
+                    for c in rope.line(l).chars() {
+                        match c {
+                            '\t' => most += tab,
+                            '\n' | '\r' => {}
+                            c if c.is_ascii() => most += widest,
+                            _ => plain = false,
+                        }
+                    }
+                    if plain && most <= w && !hints.contains_key(&l) {
+                        return (Vec::new(), 0.0);
+                    }
+                    let text: String = ed.buffer.line_text(l).chars().take(MAX_LINE).collect();
+                    let mut width_of = |c: char| match ascii.get(c as usize) {
+                        Some(w) => *w,
+                        None => *other.entry(c).or_insert_with(|| f.glyph_width(&code, c)),
+                    };
+                    let indent = wrap::indent(&text, w, &mut width_of);
+                    let at = wrap::breaks(
+                        &text,
+                        w,
+                        indent,
+                        &mut width_of,
+                        hints.get(&l).map_or(&[][..], Vec::as_slice),
+                    );
+                    (at, indent)
+                })
+            })
+        }
+    });
+    if let Some(top) = top {
+        ed.scroll.y = rows.row_of(top, 0) as f32 * row;
+    }
+    ed.rows = Some(rows.clone());
+    rows
 }
 
 fn hint_index(line: &Line, at: usize) -> usize {
@@ -543,7 +679,8 @@ fn color_tokens(ed: &mut Editor, from: usize, to: usize) {
     }
 }
 
-fn line(ui: &Ui, ed: &Editor, l: usize, y: f32, m: &Metrics) -> Line {
+/// The rows of a line, beginning at `y`; `starts` are the columns its rows begin at.
+fn line(ui: &Ui, ed: &Editor, l: usize, y: f32, m: &Metrics, starts: &[usize], indent: f32) -> Vec<Line> {
     let p = theme::p();
     let rope = ed.buffer.rope();
     let mut text = ed.buffer.line_text(l);
@@ -601,15 +738,36 @@ fn line(ui: &Ui, ed: &Editor, l: usize, y: f32, m: &Metrics) -> Line {
     cuts.extend(mine.iter().map(|t| t.0.start.saturating_sub(base)));
     cuts.extend(hints.iter().map(|h| h.0));
     cuts.extend(unused.iter().flat_map(|u| [u.start, u.end]));
+    // Where the next rows begin, in bytes.
+    let breaks: Vec<usize> = starts
+        .iter()
+        .skip(1)
+        .map(|&s| text.char_indices().nth(s).map_or(text.len(), |c| c.0))
+        .collect();
+    cuts.extend(&breaks);
     cuts.retain(|c| *c <= text.len() && text.is_char_boundary(*c));
     cuts.sort_unstable();
     cuts.dedup();
+    let mut out = Vec::new();
     let mut placed = Vec::new();
-    let mut col = 0;
+    let (mut col, mut row_start, mut row_y) = (0, 0, y);
     let mut next_hint = hints.into_iter().peekable();
     for (i, &c) in cuts.iter().enumerate() {
+        if c > 0 && breaks.contains(&c) {
+            out.push(Line {
+                galley: ui.painter().layout_job(std::mem::take(&mut job)),
+                hints: std::mem::take(&mut placed),
+                y: row_y,
+                start: row_start,
+                end: col,
+                last: false,
+                shift: if row_start == 0 { 0.0 } else { indent },
+            });
+            job.wrap.max_width = f32::INFINITY;
+            (row_start, row_y) = (col, row_y + m.row);
+        }
         while let Some((_, label, color)) = next_hint.next_if(|h| h.0 == c) {
-            placed.push((col, label.chars().count()));
+            placed.push((col - row_start, label.chars().count()));
             let mut f = TextFormat::simple(theme::mono(m.size * 0.86), color);
             f.valign = egui::Align::Center;
             job.append(&label, 0.0, f);
@@ -631,11 +789,16 @@ fn line(ui: &Ui, ed: &Editor, l: usize, y: f32, m: &Metrics) -> Line {
     if job.text.is_empty() {
         job.append("", 0.0, format(Token::Text, false));
     }
-    Line {
+    out.push(Line {
         galley: ui.painter().layout_job(job),
         hints: placed,
-        y,
-    }
+        y: row_y,
+        start: row_start,
+        end: col,
+        last: true,
+        shift: if row_start == 0 { 0.0 } else { indent },
+    });
+    out
 }
 
 /// A faint dot for each space and an arrow for each tab, as WebStorm shows them.
@@ -644,7 +807,14 @@ fn whitespace(painter: &egui::Painter, ed: &Editor, rows: &[(usize, Line)], left
     let clip = painter.clip_rect();
     for (l, line) in rows {
         let y = line.y + row / 2.0;
-        for (i, ch) in ed.buffer.line_text(*l).chars().take(MAX_LINE).enumerate() {
+        let text = ed.buffer.line_text(*l);
+        for (i, ch) in text
+            .chars()
+            .take(MAX_LINE)
+            .enumerate()
+            .skip(line.start)
+            .take(line.end - line.start)
+        {
             if ch != ' ' && ch != '\t' {
                 continue;
             }
@@ -718,7 +888,14 @@ fn squiggles(painter: &egui::Painter, ed: &Editor, rows: &[(usize, Line)], left:
             } else {
                 ed.buffer.line_len(*l)
             };
-            let (x0, mut x1) = (left + line.x(c0, true), left + line.x(c1.max(c0), false));
+            // Only the part on this row of the line.
+            if c1 < line.start || (!line.last && c0 >= line.end) {
+                continue;
+            }
+            let (x0, mut x1) = (
+                left + line.x(c0.max(line.start), true),
+                left + line.x(c1.max(c0), false),
+            );
             x1 = x1.max(x0 + 7.0);
             let y = line.y + row - 3.5;
             let mut pts = Vec::new();
@@ -759,7 +936,9 @@ fn gutter_marks(
         let c = pos2(body.left() + m.gutter - 28.0, line.y + m.row / 2.0);
         let on_line = over.is_some_and(|q| q.y >= line.y && q.y < line.y + m.row);
         let breakpoint = ide.debug.has(&ed.path, *l);
-        if breakpoint {
+        // A wrapped line has its number and marks on its first row; the change bar runs on all.
+        if line.start > 0 {
+        } else if breakpoint {
             ui.painter().circle_filled(c - vec2(5.0, 0.0), 6.0, p.red);
         } else if ide.bookmarks.iter().any(|b| b.1 == *l && b.0 == ed.path) {
             icons::mono(ui.painter(), "bookmark", c - vec2(5.0, 0.0), 14.0, p.link);
@@ -771,7 +950,7 @@ fn gutter_marks(
             ui.painter()
                 .text(c, Align2::RIGHT_CENTER, (l + 1).to_string(), theme::mono(m.size), color);
         }
-        if ed.folds.contains_key(l) && (over.is_some() || ed.folded.contains(l)) {
+        if line.start == 0 && ed.folds.contains_key(l) && (over.is_some() || ed.folded.contains(l)) {
             let icon = if ed.folded.contains(l) {
                 "chevron-right"
             } else {
@@ -801,7 +980,7 @@ fn gutter_marks(
                 color,
             );
         }
-        if on_line && r.clicked() && over.is_some_and(|q| q.x < fold_x - 8.0) && can_debug {
+        if line.start == 0 && on_line && r.clicked() && over.is_some_and(|q| q.x < fold_x - 8.0) && can_debug {
             ide.debug.toggle(&ed.path, *l);
         }
     }
@@ -999,6 +1178,11 @@ fn press(ed: &mut Editor, ide: &mut Ide, key: Key, m: Modifiers, page: usize) {
         Key::ArrowRight => go(ed, if word { Motion::WordRight } else { Motion::Right }),
         Key::ArrowUp if word => ed.scroll.y -= 40.0,
         Key::ArrowDown if word => ed.scroll.y += 40.0,
+        // With wrapped lines, up and down go by rows on the screen, as in WebStorm.
+        Key::ArrowUp if move_rows(ed, -1, m.shift) => {}
+        Key::ArrowDown if move_rows(ed, 1, m.shift) => {}
+        Key::PageUp if move_rows(ed, -(page as isize), m.shift) => {}
+        Key::PageDown if move_rows(ed, page as isize, m.shift) => {}
         Key::ArrowUp => go(ed, Motion::Up(1)),
         Key::ArrowDown => go(ed, Motion::Down(1)),
         Key::PageUp => go(ed, Motion::Up(page)),
@@ -1059,6 +1243,49 @@ fn press(ed: &mut Editor, ide: &mut Ide, key: Key, m: Modifiers, page: usize) {
     }
 }
 
+/// Moves the carets `by` rows on the screen, keeping their place in the row. Only
+/// when lines wrap and the rows are those of this text; `false` leaves it to the
+/// line motions.
+fn move_rows(ed: &mut Editor, by: isize, select: bool) -> bool {
+    let Some(map) = ed
+        .rows
+        .clone()
+        .filter(|r| r.key.width > 0 && r.key.version == ed.buffer.version())
+    else {
+        return false;
+    };
+    ed.moves(|b, carets| {
+        // The columns a later row of a line is moved in by: its indentation.
+        let moved = |l: usize, k: usize| -> usize {
+            if k == 0 || map.indent(l) == 0.0 {
+                return 0;
+            }
+            let text = b.line_text(l);
+            text.chars().take_while(|c| *c == ' ' || *c == '\t').count()
+        };
+        carets.map(|c| {
+            let (l, col) = b.line_col(c.head);
+            let row = map.row_of(l, col);
+            let starts = map.starts(l);
+            let k = row - map.row_of(l, 0);
+            // The goal is where on the screen the caret is: its column in the row, plus the indent.
+            let goal = c.goal.unwrap_or(col - starts[k] + moved(l, k));
+            let to = row.saturating_add_signed(by).min(map.total() - 1);
+            let (tl, k) = map.line_at(to);
+            let ts = map.starts(tl);
+            // Not past the row's end, or the caret would show on the next row.
+            let end = ts.get(k + 1).map_or(b.line_len(tl), |n| n - 1);
+            let head = b.pos(tl, (ts[k] + goal.saturating_sub(moved(tl, k))).min(end));
+            Caret {
+                anchor: if select { c.anchor } else { head },
+                head,
+                goal: Some(goal),
+            }
+        });
+    });
+    true
+}
+
 /// The bar at the right with the marks of problems. Returns its rectangle.
 #[allow(clippy::too_many_arguments)]
 fn scroll_bars(
@@ -1067,7 +1294,7 @@ fn scroll_bars(
     id: Id,
     body: Rect,
     m: &Metrics,
-    rows: usize,
+    map: &wrap::Rows,
     most: f32,
     widest: f32,
 ) -> Rect {
@@ -1076,7 +1303,8 @@ fn scroll_bars(
     let total = most + m.text.height();
     let r = ui.interact(bar, id.with("bar"), Sense::click_and_drag());
     for d in ed.all_problems().filter(|d| d.severity <= Severity::Warning) {
-        let y = bar.top() + (d.range.start.line as f32 / rows as f32) * bar.height();
+        let row = map.row_of(d.range.start.line, 0);
+        let y = bar.top() + (row as f32 / map.total() as f32) * bar.height();
         let q = Rect::from_min_size(pos2(bar.right() - 6.0, y), vec2(5.0, 2.5));
         ui.painter().rect_filled(q, 1.0, code::color(d.severity));
     }
@@ -1204,8 +1432,8 @@ fn hover(
         let (l, _) = ed.buffer.line_col(pos);
         let on_text = rows
             .iter()
-            .find(|r| r.0 == l)
-            .is_some_and(|(_, line)| q.x < left + line.galley.size().x + 2.0 && q.y >= line.y && q.y <= line.y + row);
+            .find(|r| r.0 == l && q.y >= r.1.y && q.y <= r.1.y + row)
+            .is_some_and(|(_, line)| q.x < left + line.width() + 2.0);
         let word = ops::word_at(&ed.buffer, pos);
         let pos = if word.is_empty() { pos } else { word.start };
         if !on_text || pos != ed.hover.pos || ed.hover.since.is_none() {
@@ -1231,7 +1459,7 @@ fn hover(
         return;
     }
     let (l, col) = ed.buffer.line_col(ed.hover.pos);
-    let Some((_, line)) = rows.iter().find(|r| r.0 == l) else {
+    let Some((_, line)) = rows.iter().find(|r| r.0 == l && r.1.holds(col)) else {
         return;
     };
     let at = pos2(left + line.x(col, true), line.y + row + 3.0);

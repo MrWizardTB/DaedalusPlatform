@@ -1,6 +1,7 @@
 //! One file being edited: its text, carets, colours and marks.
 
 mod view;
+pub mod wrap;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
@@ -110,6 +111,10 @@ pub struct Editor {
     tokens: Option<Colored>,
     blink: Instant,
     pub visible: Range<usize>,
+    /// Soft wrap of this file: `None` follows the setting.
+    pub wrap: Option<bool>,
+    /// Where the lines are on screen; made again when text, folds or width change.
+    rows: Option<Arc<wrap::Rows>>,
 }
 
 /// Where a line is after `by` lines came or went at `from`.
@@ -204,6 +209,8 @@ impl Editor {
             tokens: None,
             blink: Instant::now(),
             visible: 0..0,
+            wrap: None,
+            rows: None,
         }
     }
 
