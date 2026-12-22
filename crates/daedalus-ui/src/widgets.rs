@@ -34,7 +34,7 @@ pub fn text(p: &Painter, at: Pos2, align: Align2, s: &str, font: FontId, color: 
 fn focus_ring(ui: &Ui, r: &Response, rect: Rect, round: f32) {
     if r.has_focus() {
         ui.painter()
-            .rect_stroke(rect, round, Stroke::new(1.5, theme::p().accent), StrokeKind::Inside);
+            .rect_stroke(rect, round, Stroke::new(1.5, theme::p().focus), StrokeKind::Inside);
     }
 }
 
@@ -91,23 +91,35 @@ pub fn button(ui: &mut Ui, label: &str, look: Look) -> Response {
     let (rect, r) = ui.allocate_exact_size(size, Sense::click());
     let on = ui.is_enabled();
     let (mut fill, edge, ink) = match look {
-        Look::Main => (p.accent, p.accent, p.on_accent),
+        // As on the brand's pages: the one main action is a pill in the colour of the words.
+        Look::Main => (p.text, p.text, p.panel),
         Look::Danger => (p.red, p.red, if p.dark { theme::INK } else { Color32::WHITE }),
         Look::Plain => (Color32::TRANSPARENT, p.field_edge, p.text),
     };
     if r.hovered() && on {
         fill = if look == Look::Plain {
             p.hover
+        } else if look == Look::Main {
+            theme::mix(fill, p.panel, 0.14)
         } else {
             theme::mix(fill, p.text, 0.12)
         };
     }
     let fade = |c: Color32| if on { c } else { c.gamma_multiply(0.45) };
-    ui.painter()
-        .rect(rect, 6.0, fade(fill), Stroke::new(1.0, fade(edge)), StrokeKind::Inside);
+    ui.painter().rect(
+        rect,
+        theme::R_PILL,
+        fade(fill),
+        Stroke::new(1.0, fade(edge)),
+        StrokeKind::Inside,
+    );
     if r.has_focus() {
-        ui.painter()
-            .rect_stroke(rect.expand(2.0), 8.0, Stroke::new(1.5, p.accent), StrokeKind::Inside);
+        ui.painter().rect_stroke(
+            rect.expand(3.0),
+            theme::R_PILL,
+            Stroke::new(1.5, p.focus),
+            StrokeKind::Inside,
+        );
     }
     let at = rect.center() - g.size() / 2.0;
     ui.painter().galley_with_override_text_color(at, g, fade(ink));
@@ -144,14 +156,14 @@ fn line(ui: &mut Ui, id: Id, value: &mut String, hint: &str, width: f32, hidden:
     let p = theme::p();
     let focused = ui.memory(|m| m.has_focus(id));
     let edge = if focused {
-        Stroke::new(1.5, p.accent)
+        Stroke::new(1.5, p.focus)
     } else {
         Stroke::new(1.0, p.field_edge)
     };
     let frame = Frame::new()
         .fill(p.field)
         .stroke(edge)
-        .corner_radius(6)
+        .corner_radius(theme::R_FIELD)
         .inner_margin(Margin::symmetric(8, 5));
     TextEdit::singleline(value)
         .id(id)
@@ -176,7 +188,7 @@ pub fn check(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
     check_box(ui.painter(), b, *on);
     if r.has_focus() {
         ui.painter()
-            .rect_stroke(b.expand(2.0), 5.0, Stroke::new(1.5, p.accent), StrokeKind::Inside);
+            .rect_stroke(b.expand(2.0), 5.0, Stroke::new(1.5, p.focus), StrokeKind::Inside);
     }
     ui.painter()
         .galley(pos2(rect.left() + 24.0, rect.center().y - g.size().y / 2.0), g, p.text);

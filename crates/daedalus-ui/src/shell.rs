@@ -110,7 +110,7 @@ fn drop_button(ui: &mut Ui, icon: impl FnOnce(&Painter, Rect), label: &str, stro
     }
     if resp.has_focus() {
         ui.painter()
-            .rect_stroke(r, 6.0, Stroke::new(1.5, p.accent), egui::StrokeKind::Inside);
+            .rect_stroke(r, 6.0, Stroke::new(1.5, p.focus), egui::StrokeKind::Inside);
     }
     icon(
         ui.painter(),
@@ -135,7 +135,7 @@ fn drop_button(ui: &mut Ui, icon: impl FnOnce(&Painter, Rect), label: &str, stro
 fn toolbar(ui: &mut Ui, ide: &mut Ide, bar: Rect) {
     let p = theme::p();
     let narrow = bar.width() < 1000.0;
-    let mark = Rect::from_center_size(pos2(bar.left() + 22.0, bar.center().y), vec2(20.0, 20.0));
+    let mark = Rect::from_center_size(pos2(bar.left() + 22.0, bar.center().y), vec2(24.0, 24.0));
     icons::draw(ui.painter(), "tile small", ide.tile_small, mark, None);
     let lead = Rect::from_min_max(
         bar.min + vec2(44.0, 6.0),

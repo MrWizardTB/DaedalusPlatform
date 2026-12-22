@@ -20,6 +20,13 @@ pub const STONE: Color32 = rgb(0xece6d8);
 pub const PAPER: Color32 = rgb(0xf5f1e8);
 pub const GOLD: Color32 = rgb(0xe8b04b);
 
+/// Corners, from small to round: a list row, a field, a menu or dialog, a card, a pill.
+pub const R_ROW: f32 = 6.0;
+pub const R_FIELD: f32 = 8.0;
+pub const R_POPUP: f32 = 12.0;
+pub const R_CARD: f32 = 18.0;
+pub const R_PILL: f32 = 99.0;
+
 #[derive(Clone, Copy, Debug)]
 pub struct Palette {
     pub dark: bool,
@@ -35,6 +42,8 @@ pub struct Palette {
     pub dim: Color32,
     pub faint: Color32,
     pub accent: Color32,
+    /// The keyboard focus ring: the brand's gold, kept readable on every ground.
+    pub focus: Color32,
     /// The accent as text, readable on every ground.
     pub link: Color32,
     pub on_accent: Color32,
@@ -74,67 +83,74 @@ pub fn p() -> &'static Palette {
 }
 
 fn make(accent: Color32) -> [Palette; 2] {
+    // The brand's grounds (Daedalus Studio): the frame a step above the editor.
+    let (frame, code) = (rgb(0x202124), rgb(0x151618));
     let dark = Palette {
         dark: true,
-        panel: rgb(0x2b2d30),
-        editor: rgb(0x1e1f22),
-        line: rgb(0x1e1f22),
-        popup: rgb(0x2b2d30),
-        edge: rgb(0x43454a),
-        text: rgb(0xdfe1e5),
-        dim: rgb(0x9da0a8),
+        panel: frame,
+        editor: code,
+        line: code,
+        popup: frame,
+        edge: rgb(0x3b3d43),
+        text: rgb(0xeceef1),
+        dim: rgb(0xa9acb3),
         faint: rgb(0x6f737a),
-        accent: until(accent, rgb(0x1e1f22), 3.0, PAPER),
-        link: until(accent, rgb(0x2b2d30), 4.5, Color32::WHITE),
+        accent: until(accent, code, 3.0, PAPER),
+        focus: GOLD,
+        link: until(accent, frame, 4.5, Color32::WHITE),
         on_accent: Color32::WHITE,
-        selected: mix(rgb(0x1e1f22), accent, 0.36),
-        selected_idle: rgb(0x43454a),
-        hover: rgb(0x393b40),
-        pressed: rgb(0x4e5157),
-        field: rgb(0x1e1f22),
-        field_edge: rgb(0x4e5157),
-        caret_line: rgb(0x26282e),
-        text_selection: mix(rgb(0x1e1f22), accent, 0.38),
-        same_word: rgb(0x373b39),
+        selected: mix(code, accent, 0.36),
+        selected_idle: rgb(0x3b3d43),
+        hover: rgb(0x2c2d31),
+        pressed: rgb(0x3b3d43),
+        field: code,
+        field_edge: rgb(0x45474e),
+        caret_line: rgb(0x1d1e21),
+        text_selection: mix(code, accent, 0.38),
+        same_word: rgb(0x2f3331),
         found: rgb(0x6b5a22),
-        hint_ground: rgb(0x2b2d30),
-        guide: rgb(0x313438),
-        line_number: rgb(0x5a5d63),
+        hint_ground: frame,
+        guide: rgb(0x27282c),
+        line_number: rgb(0x55585f),
         green: rgb(0x5fad65),
         red: rgb(0xdb5c5c),
         yellow: rgb(0xf2c55c),
         blue: rgb(0x548af7),
-        added_ground: rgb(0x263b2b),
-        removed_ground: rgb(0x43292c),
-        changed_ground: rgb(0x26364f),
-        scroll: rgb(0x6b6e75),
+        added_ground: rgb(0x22342a),
+        removed_ground: rgb(0x3d272a),
+        changed_ground: rgb(0x23314a),
+        scroll: rgb(0x5d6067),
     };
+    // Paper for the frame, near-white for the page, Ink for words.
+    let (frame, code) = (PAPER, rgb(0xfffdf9));
     let light = Palette {
         dark: false,
-        panel: rgb(0xf7f8fa),
-        editor: rgb(0xffffff),
-        line: rgb(0xe3e5ea),
-        popup: rgb(0xffffff),
-        edge: rgb(0xd3d5db),
-        text: rgb(0x16181d),
-        dim: rgb(0x5d6270),
-        faint: rgb(0x8c909c),
-        accent: until(accent, rgb(0xffffff), 3.2, INK),
-        link: until(accent, rgb(0xf7f8fa), 4.5, INK),
+        panel: frame,
+        editor: code,
+        line: rgb(0xe4ddcd),
+        popup: code,
+        edge: rgb(0xd6cebd),
+        text: INK,
+        dim: rgb(0x585c66),
+        faint: rgb(0x8b8d93),
+        accent: until(accent, code, 3.2, INK),
+        // Pure gold is faint on Paper, so it is darkened until it shows on the darkest ground (hover).
+        focus: until(GOLD, rgb(0xebe5d6), 3.0, INK),
+        link: until(accent, frame, 4.5, INK),
         on_accent: Color32::WHITE,
-        selected: mix(rgb(0xffffff), accent, 0.26),
-        selected_idle: rgb(0xdfe1e5),
-        hover: rgb(0xe9ebf0),
-        pressed: rgb(0xdadce3),
-        field: rgb(0xffffff),
-        field_edge: rgb(0xc3c6cf),
-        caret_line: rgb(0xf4f7fe),
-        text_selection: mix(rgb(0xffffff), accent, 0.32),
-        same_word: rgb(0xe8ebdc),
+        selected: mix(code, accent, 0.26),
+        selected_idle: rgb(0xe1dac9),
+        hover: rgb(0xebe5d6),
+        pressed: rgb(0xe1dac9),
+        field: code,
+        field_edge: rgb(0xc9c1b0),
+        caret_line: rgb(0xf8f3e8),
+        text_selection: mix(code, accent, 0.32),
+        same_word: rgb(0xebe8d4),
         found: rgb(0xfce5a6),
-        hint_ground: rgb(0xf0f1f4),
-        guide: rgb(0xe6e8ec),
-        line_number: rgb(0xa6a9b2),
+        hint_ground: rgb(0xf0ebdf),
+        guide: rgb(0xece6d8),
+        line_number: rgb(0xa9a597),
         green: rgb(0x1f7a3a),
         red: rgb(0xc93a3f),
         yellow: rgb(0xb57a00),
@@ -142,7 +158,7 @@ fn make(accent: Color32) -> [Palette; 2] {
         added_ground: rgb(0xddf3e0),
         removed_ground: rgb(0xfbe3e3),
         changed_ground: rgb(0xdfe9fd),
-        scroll: rgb(0xb0b4bf),
+        scroll: rgb(0xb9b2a2),
     };
     let on = |a: Color32| {
         if contrast(a, Color32::WHITE) >= 3.0 {
@@ -329,8 +345,8 @@ pub fn set_dark(ctx: &egui::Context, dark: bool) {
         v.panel_fill = p.panel;
         v.window_fill = p.popup;
         v.window_stroke = Stroke::new(1.0, p.edge);
-        v.window_corner_radius = CornerRadius::same(10);
-        v.menu_corner_radius = CornerRadius::same(8);
+        v.window_corner_radius = CornerRadius::same(R_POPUP as u8);
+        v.menu_corner_radius = CornerRadius::same(R_FIELD as u8);
         v.extreme_bg_color = p.field;
         v.text_edit_bg_color = Some(p.field);
         v.faint_bg_color = p.hover;
@@ -350,7 +366,7 @@ pub fn set_dark(ctx: &egui::Context, dark: bool) {
             (&mut v.widgets.noninteractive, p.popup, p.edge),
             (&mut v.widgets.inactive, p.popup, p.field_edge),
             (&mut v.widgets.hovered, p.hover, p.field_edge),
-            (&mut v.widgets.active, p.pressed, p.accent),
+            (&mut v.widgets.active, p.pressed, p.focus),
             (&mut v.widgets.open, p.hover, p.field_edge),
         ] {
             w.bg_fill = fill;
@@ -386,6 +402,9 @@ mod tests {
                 }
                 assert!(contrast(p.link, p.panel) >= 4.4, "link {name}");
                 assert!(contrast(p.on_accent, p.accent) >= 3.0, "button {name}");
+                for ground in [p.panel, p.editor, p.popup, p.hover] {
+                    assert!(contrast(p.focus, ground) >= 3.0, "focus {name}");
+                }
             }
         }
     }

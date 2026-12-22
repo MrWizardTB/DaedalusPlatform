@@ -1436,7 +1436,16 @@ fn choice<T: PartialEq + Copy>(ui: &mut Ui, now: &mut T, all: &[(T, &str)]) {
             } else {
                 Color32::TRANSPARENT
             };
-            ui.painter().rect(r, 6.0, fill, edge, egui::StrokeKind::Inside);
+            ui.painter()
+                .rect(r, theme::R_PILL, fill, edge, egui::StrokeKind::Inside);
+            if resp.has_focus() {
+                ui.painter().rect_stroke(
+                    r.expand(3.0),
+                    theme::R_PILL,
+                    Stroke::new(1.5, p.focus),
+                    egui::StrokeKind::Inside,
+                );
+            }
             ui.painter().galley(r.center() - g.size() / 2.0, g, p.text);
             resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, *name));
             if resp.clicked() {
@@ -1661,6 +1670,14 @@ impl Dialog for FirstStart {
                         Stroke::new(1.0, p.field_edge)
                     };
                     ui.painter().rect_stroke(r, 8.0, edge, egui::StrokeKind::Inside);
+                    if resp.has_focus() {
+                        ui.painter().rect_stroke(
+                            r.expand(3.0),
+                            11.0,
+                            Stroke::new(1.5, p.focus),
+                            egui::StrokeKind::Inside,
+                        );
+                    }
                     ui.painter().text(
                         pos2(r.left() + 12.0, r.bottom() - 13.0),
                         Align2::LEFT_CENTER,
@@ -1702,15 +1719,15 @@ fn preview(ui: &Ui, r: Rect, dark: bool) {
         Color32::from_rgb(r, g, b)
     };
     let q = ui.painter();
-    q.rect_filled(r, 8.0, c(0x2b2d30, 0xf7f8fa));
+    q.rect_filled(r, 8.0, c(0x202124, 0xf5f1e8));
     let ed = Rect::from_min_max(r.min + vec2(66.0, 18.0), r.max - vec2(1.0, 27.0));
-    q.rect_filled(ed, 0.0, c(0x1e1f22, 0xffffff));
+    q.rect_filled(ed, 0.0, c(0x151618, 0xfffdf9));
     for (i, w) in [30.0, 24.0, 36.0, 22.0, 28.0].iter().enumerate() {
         let y = r.top() + 30.0 + i as f32 * 14.0;
         q.rect_filled(
             Rect::from_min_size(pos2(r.left() + 12.0 + (i % 3) as f32 * 5.0, y), vec2(*w, 4.0)),
             2.0,
-            c(0x6f737a, 0xa8adbd),
+            c(0x6f737a, 0xa9a597),
         );
     }
     let code = [
