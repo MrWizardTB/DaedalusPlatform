@@ -362,3 +362,25 @@ mod tests {
         assert!(start.elapsed() < Duration::from_secs(5));
     }
 }
+
+/// Opens a file or folder with the program the system has for it: a folder in the
+/// file manager.
+pub fn open_with_system(path: &Path) -> Result<(), String> {
+    let opener = if cfg!(target_os = "macos") {
+        "open"
+    } else if cfg!(windows) {
+        "explorer"
+    } else {
+        "xdg-open"
+    };
+    let mut child = Command::new(opener)
+        .arg(path)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| format!("{opener}: {e}"))?;
+    // Waited for, so that it does not stay behind as a dead process.
+    std::thread::spawn(move || child.wait());
+    Ok(())
+}

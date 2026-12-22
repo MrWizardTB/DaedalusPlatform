@@ -519,7 +519,7 @@ impl eframe::App for App {
                     break;
                 }
             }
-            let Some(run) = ready else { return };
+            let Some(mut run) = ready else { return };
             if boot.splash {
                 grow(ui, &run.ide);
                 run.ide.apply_look();

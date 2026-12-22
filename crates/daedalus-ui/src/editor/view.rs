@@ -778,6 +778,8 @@ fn gutter_marks(
         ed.reveal = false;
     }
     r.context_menu(|ui| {
+        let _ui = theme::on(theme::Surface::Ui);
+        theme::restyle(ui);
         let l = ed.line();
         if widgets::menu_item(ui, "bookmark", "Toggle Bookmark", &ide.keys_of("bookmark"), true).clicked() {
             match ide.bookmarks.iter().position(|b| b.0 == ed.path && b.1 == l) {
@@ -1192,6 +1194,8 @@ fn hover(
         return;
     };
     let at = pos2(left + line.x(col, true), line.y + row + 3.0);
+    // Popups are in the interface's colours, whatever the code's are.
+    let _ui = theme::on(theme::Surface::Ui);
     let p = theme::p();
     let text = ed.hover.text.clone();
     Area::new(id)
@@ -1243,6 +1247,7 @@ fn hover(
 
 /// Completion, parameter info and fixes at the caret.
 fn popups(ui: &mut Ui, ed: &mut Editor, ide: &mut Ide, caret: Pos2, row: f32, cw: f32, focused: bool) {
+    let _ui = theme::on(theme::Surface::Ui);
     let p = theme::p();
     if !focused {
         ed.completing = None;
@@ -1415,6 +1420,8 @@ fn popups(ui: &mut Ui, ed: &mut Editor, ide: &mut Ide, caret: Pos2, row: f32, cw
 
 fn menu(r: &Response, ed: &mut Editor, ide: &mut Ide) {
     r.context_menu(|ui| {
+        let _ui = theme::on(theme::Surface::Ui);
+        theme::restyle(ui);
         let act = |ui: &mut Ui, icon: &str, name: &str, id: &'static str| {
             if widgets::menu_item(ui, icon, name, &ide.keys_of(id), true).clicked() {
                 // The editor is out of its tab now; the action needs it back.

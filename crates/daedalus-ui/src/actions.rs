@@ -1,7 +1,6 @@
 //! What the platform itself can do, with IntelliJ's shortcuts.
 
 use daedalus_platform::ext::{DebugCommand, Step};
-use daedalus_platform::settings::ThemeChoice;
 use daedalus_platform::syntax::Syntaxes;
 use daedalus_platform::text::{Buffer, Caret, Carets, ops, ops::Rules};
 
@@ -418,11 +417,7 @@ pub fn all() -> Vec<Action> {
             i.save_settings();
         }),
         a("theme", "Switch Between Dark and Light", "View", "", |i| {
-            i.settings.theme = if crate::theme::p().dark {
-                ThemeChoice::Light
-            } else {
-                ThemeChoice::Dark
-            };
+            i.settings.theme = if crate::theme::theme().ui.dark { "light" } else { "dark" }.into();
             i.apply_look();
             i.save_settings();
         }),

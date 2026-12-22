@@ -19,6 +19,7 @@ pub mod ext;
 pub mod icons;
 pub mod ide;
 pub mod keys;
+pub mod looks;
 pub mod markdown;
 mod picture;
 pub mod plugins;

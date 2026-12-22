@@ -455,3 +455,95 @@ pub fn marked_text(p: &Painter, at: Pos2, s: &str, hits: &[usize], font: &FontId
     p.galley(r.min, g, c.text);
     r
 }
+
+/// A field that opens a list: shows `now`, and `items` in a menu under it. Returns
+/// the picked item's place.
+pub fn dropdown(ui: &mut Ui, id: Id, now: &str, items: &[String], width: f32) -> Option<usize> {
+    let p = theme::p();
+    let (r, resp) = ui.allocate_exact_size(vec2(width, 28.0), Sense::click());
+    let r = r.shrink2(vec2(0.0, 1.0));
+    let fill = if resp.hovered() { p.hover } else { p.field };
+    ui.painter().rect(
+        r,
+        theme::R_FIELD,
+        fill,
+        Stroke::new(1.0, p.field_edge),
+        egui::StrokeKind::Inside,
+    );
+    focus_ring(ui, &resp, r.expand(2.0), theme::R_FIELD + 2.0);
+    let clip = ui
+        .painter()
+        .with_clip_rect(r.shrink2(vec2(10.0, 0.0)).with_max_x(r.right() - 26.0));
+    clip.text(
+        pos2(r.left() + 10.0, r.center().y),
+        Align2::LEFT_CENTER,
+        now,
+        theme::ui(13.0),
+        p.text,
+    );
+    icons::mono(
+        ui.painter(),
+        "chevron-down",
+        pos2(r.right() - 14.0, r.center().y),
+        14.0,
+        p.dim,
+    );
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, now));
+    let mut picked = None;
+    egui::Popup::menu(&resp)
+        .id(id)
+        .frame(popup_frame())
+        .width(width)
+        .show(|ui| {
+            egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                for (i, item) in items.iter().enumerate() {
+                    let on = item == now;
+                    if menu_item(ui, if on { "check" } else { "" }, item, "", true).clicked() {
+                        picked = Some(i);
+                    }
+                }
+            });
+        });
+    picked
+}
+
+/// A round colour to pick; `on` is ringed. A colour of `None` is drawn as "none" (a
+/// slash), for "the theme's own".
+pub fn swatch(ui: &mut Ui, color: Option<Color32>, on: bool, tip: &str) -> Response {
+    let p = theme::p();
+    let (r, resp) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
+    let c = r.center();
+    match color {
+        Some(col) => {
+            ui.painter().circle_filled(c, 9.0, col);
+        }
+        None => {
+            ui.painter().circle_stroke(c, 8.5, Stroke::new(1.0, p.dim));
+            ui.painter()
+                .line_segment([c + vec2(-6.0, 6.0), c + vec2(6.0, -6.0)], Stroke::new(1.0, p.dim));
+        }
+    }
+    if on {
+        ui.painter().circle_stroke(c, 12.0, Stroke::new(2.0, p.text));
+    } else if resp.hovered() {
+        ui.painter().circle_stroke(c, 12.0, Stroke::new(1.0, p.field_edge));
+    }
+    if resp.has_focus() {
+        ui.painter().circle_stroke(c, 13.0, Stroke::new(1.5, p.focus));
+    }
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, tip));
+    resp.on_hover_text(tip)
+}
+
+/// The menu of a button, in the interface's colours wherever the button is drawn
+/// (the toolbar and the editor may have colours of their own).
+pub fn menu_of<R>(button: &Response, add: impl FnOnce(&mut Ui) -> R) -> Option<R> {
+    let _ui = theme::on(theme::Surface::Ui);
+    egui::Popup::menu(button)
+        .frame(popup_frame())
+        .show(|ui| {
+            theme::restyle(ui);
+            add(ui)
+        })
+        .map(|r| r.inner)
+}

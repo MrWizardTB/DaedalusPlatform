@@ -34,6 +34,10 @@ pub fn show(ui: &mut Ui, ide: &mut Ide, windows: &mut [Box<dyn ToolWindow>], scr
     let status = Rect::from_min_max(pos2(screen.left(), screen.bottom() - STATUS), screen.max);
     let mid = Rect::from_min_max(bar.left_bottom(), status.right_top());
     widgets::area(ui, "toolbar", bar, |ui| {
+        // The toolbar may have colours of its own (Light with Dark Toolbar).
+        let _bar = theme::on(theme::Surface::Toolbar);
+        theme::restyle(ui);
+        ui.painter().rect_filled(bar, 0.0, theme::p().panel);
         // With the IDE's own title bar, the toolbar moves the window and ends in its buttons.
         let rest = crate::chrome::title_bar(ui, ide, bar);
         toolbar(ui, ide, rest);
@@ -189,15 +193,11 @@ fn toolbar(ui: &mut Ui, ide: &mut Ide, bar: Rect) {
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             let r = widgets::icon_button_sized(ui, "menu", "Main menu", false, 30.0, Some(p.dim));
-            Popup::menu(&r)
-                .frame(widgets::popup_frame())
-                .show(|ui| main_menu(ui, ide));
+            widgets::menu_of(&r, |ui| main_menu(ui, ide));
             let Some(project) = ide.project.clone() else { return };
             let name = project.name.clone();
             let r = drop_button(ui, |p, r| badge(p, r, &name), &project.name, true, 200.0);
-            Popup::menu(&r)
-                .frame(widgets::popup_frame())
-                .show(|ui| projects_menu(ui, ide));
+            widgets::menu_of(&r, |ui| projects_menu(ui, ide));
             if let Some(g) = &ide.git {
                 let mut label = g.branch.clone();
                 if g.ahead > 0 {
@@ -213,9 +213,7 @@ fn toolbar(ui: &mut Ui, ide: &mut Ide, bar: Rect) {
                     true,
                     180.0,
                 );
-                Popup::menu(&r)
-                    .frame(widgets::popup_frame())
-                    .show(|ui| git_menu(ui, ide));
+                widgets::menu_of(&r, |ui| git_menu(ui, ide));
             }
         });
     });
@@ -246,7 +244,7 @@ fn toolbar(ui: &mut Ui, ide: &mut Ide, bar: Rect) {
             ui.painter().vline(l.center().x, l.y_range(), Stroke::new(1.0, p.edge));
             ui.add_space(3.0);
             let r = widgets::icon_button_sized(ui, "more", "More", false, 30.0, Some(p.dim));
-            Popup::menu(&r).frame(widgets::popup_frame()).show(|ui| {
+            widgets::menu_of(&r, |ui| {
                 for id in ["run-file", "stop", "edit-runs"] {
                     action_item(ui, ide, id);
                 }
@@ -292,9 +290,7 @@ fn toolbar(ui: &mut Ui, ide: &mut Ide, bar: Rect) {
                 true,
                 if narrow { 110.0 } else { 220.0 },
             );
-            Popup::menu(&r)
-                .frame(widgets::popup_frame())
-                .show(|ui| runs_menu(ui, ide));
+            widgets::menu_of(&r, |ui| runs_menu(ui, ide));
         });
     });
 }
@@ -766,6 +762,9 @@ fn editors(ui: &mut Ui, ide: &mut Ide, rect: Rect) {
     let mut content = std::mem::replace(&mut ide.tabs[at].content, Content::Away);
     widgets::area(ui, ("tab", id), body, |ui| match &mut content {
         Content::Editor(e) => {
+            // The code in the colour scheme's colours, which may not be the theme's.
+            let _code = theme::on(theme::Surface::Editor);
+            theme::restyle(ui);
             editor::show(ui, e, ide, body);
             let now = (id, e.buffer.version());
             if ide.edit_seen.is_some_and(|(t, v)| t == id && v != now.1) {
@@ -773,7 +772,11 @@ fn editors(ui: &mut Ui, ide: &mut Ide, rect: Rect) {
             }
             ide.edit_seen = Some(now);
         }
-        Content::Diff(d) => diff::show(ui, d, ide, body),
+        Content::Diff(d) => {
+            let _code = theme::on(theme::Surface::Editor);
+            theme::restyle(ui);
+            diff::show(ui, d, ide, body);
+        }
         Content::Picture(p) => p.show(ui, body),
         Content::Message(m) => widgets::empty(ui, m, ""),
         Content::Away => {}

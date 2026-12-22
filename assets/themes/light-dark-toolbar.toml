@@ -1,0 +1,6 @@
+# Light, with the toolbar at the top of the window in Dark's colours.
+name = "Light with Dark Toolbar"
+base = "light"
+
+[toolbar]
+base = "dark"

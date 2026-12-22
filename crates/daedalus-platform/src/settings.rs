@@ -7,21 +7,31 @@ use serde::{Deserialize, Serialize};
 
 use crate::project::write_file;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum ThemeChoice {
-    #[default]
-    Dark,
-    Light,
-    System,
-}
+/// The theme that follows the system: Dark or Light.
+pub const SYSTEM_THEME: &str = "system";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     /// The first-start pages were finished.
     pub started: bool,
-    pub theme: ThemeChoice,
+    /// The theme's id: a built-in one ("dark", "light", …), "system", a plugin's,
+    /// or a file of the themes folder as "file:<name>".
+    pub theme: String,
+    /// The colours of the editor, a theme's id; empty is the theme's own.
+    pub scheme: String,
+    /// Colours of code the user changed, by kind ("keyword" = "#cc7832").
+    pub code_colors: BTreeMap<String, String>,
+    /// The product's colour for what is selected, as "#rrggbb"; empty is the theme's.
+    pub accent: String,
+    /// The editor's font, a family installed or in the fonts folder; empty is the
+    /// bundled one.
+    pub editor_font: String,
+    /// The font of menus and windows; empty is the bundled one.
+    pub ui_font: String,
+    pub ui_font_size: f32,
+    /// An icon pack: a folder of the icons folder or a plugin's; empty is the built-in.
+    pub icons: String,
     /// 1.0 is the normal size of the whole window.
     pub zoom: f32,
     pub font_size: f32,
@@ -58,7 +68,14 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             started: false,
-            theme: ThemeChoice::Dark,
+            theme: "dark".into(),
+            scheme: String::new(),
+            code_colors: BTreeMap::new(),
+            accent: String::new(),
+            editor_font: String::new(),
+            ui_font: String::new(),
+            ui_font_size: 13.0,
+            icons: String::new(),
             zoom: 1.0,
             font_size: 13.0,
             line_height: 1.6,
@@ -142,6 +159,10 @@ impl Settings {
         s.zoom = s.zoom.clamp(0.7, 2.5);
         s.font_size = s.font_size.clamp(8.0, 40.0);
         s.line_height = s.line_height.clamp(1.1, 2.5);
+        s.ui_font_size = s.ui_font_size.clamp(10.0, 20.0);
+        if s.theme.is_empty() {
+            s.theme = "dark".into();
+        }
         s
     }
 
@@ -188,6 +209,9 @@ mod tests {
         std::fs::write(d.join(SETTINGS), "zoom = [").expect("w");
         assert_eq!(Settings::load(&d), Settings::default());
         assert!(d.join("settings.broken.toml").exists());
+        // Settings of 1.0.2, when the theme was one of three words, still load.
+        std::fs::write(d.join(SETTINGS), "theme = \"light\"\nzoom = 1.1").expect("w");
+        assert_eq!(Settings::load(&d).theme, "light");
         std::fs::write(d.join(SETTINGS), "zoom = 90.0\nnew_thing = 1").expect("w");
         assert!((Settings::load(&d).zoom - 2.5).abs() < 0.01);
         let mut m = Memory::default();

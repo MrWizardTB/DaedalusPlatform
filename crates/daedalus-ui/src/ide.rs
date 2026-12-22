@@ -12,7 +12,7 @@ use daedalus_platform::ext::Registry;
 use daedalus_platform::git::{self, RepoState};
 use daedalus_platform::jobs::Jobs;
 use daedalus_platform::project::{self, Project};
-use daedalus_platform::settings::{Memory, Settings, ThemeChoice};
+use daedalus_platform::settings::{Memory, Settings};
 use daedalus_platform::syntax::Syntaxes;
 use daedalus_platform::text::{Caret, Carets};
 use daedalus_platform::{history, lsp, search};
@@ -126,6 +126,8 @@ pub struct Ide {
     pub completers: Vec<Completer>,
     pub previews: Vec<Preview>,
     pub settings_pages: Vec<SettingsPage>,
+    /// The themes to choose from.
+    pub looks: crate::looks::Looks,
     /// Every plugin, and what it adds.
     pub plugins: Vec<crate::plugins::PluginInfo>,
     pub jobs: Jobs<Ide>,
@@ -210,7 +212,8 @@ impl Ide {
         let wake = ctx.clone();
         let syntaxes = Syntaxes::new(&s.registry);
         let keymap = Keymap::new(&s.actions, &settings.keymap);
-        let ide = Self {
+        let looks = crate::looks::Looks::new(&s.registry, &env.config);
+        let mut ide = Self {
             name: s.name,
             version: s.version,
             about: s.about,
@@ -229,6 +232,7 @@ impl Ide {
             completers: s.completers,
             previews: s.previews,
             settings_pages: s.settings_pages,
+            looks,
             plugins: s.plugins,
             jobs: Jobs::new(move || wake.request_repaint()),
             project: None,
@@ -292,14 +296,26 @@ impl Ide {
 
     // ---- settings -----------------------------------------------------------
 
-    pub fn apply_look(&self) {
-        let dark = match self.settings.theme {
-            ThemeChoice::Dark => true,
-            ThemeChoice::Light => false,
-            ThemeChoice::System => self.ctx.system_theme() != Some(egui::Theme::Light),
-        };
-        theme::set_dark(&self.ctx, dark);
+    /// Puts the chosen theme, colours and size in use. Mistakes in a theme are told
+    /// once, and what cannot be used is left as the built-in Dark.
+    pub fn apply_look(&mut self) {
+        let s = &self.settings;
+        let system_dark = self.ctx.system_theme() != Some(egui::Theme::Light);
+        let (t, problems) = self
+            .looks
+            .make(&s.theme, &s.scheme, &s.accent, &s.code_colors, system_dark);
+        theme::set(&self.ctx, t);
         self.ctx.set_zoom_factor(self.settings.zoom);
+        if problems != self.looks.told {
+            self.looks.told = problems.clone();
+            if !problems.is_empty() {
+                self.note(
+                    Tone::Warning,
+                    "Some colours of the theme are not used",
+                    &problems.join("\n"),
+                );
+            }
+        }
     }
 
     pub fn save_settings(&mut self) {

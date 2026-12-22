@@ -15,6 +15,7 @@ pub mod project;
 pub mod search;
 pub mod settings;
 pub mod syntax;
+pub mod themes;
 pub mod vt;
 
 pub use daedalus_text as text;

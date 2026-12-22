@@ -4,7 +4,7 @@
 //! shows it once more, from the settings as they are.
 
 use daedalus_platform::git;
-use daedalus_platform::settings::ThemeChoice;
+use daedalus_platform::settings::SYSTEM_THEME;
 use egui::text::{LayoutJob, TextFormat};
 use egui::{
     Align2, Color32, CornerRadius, Id, Key, Modal, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui, pos2,
@@ -151,7 +151,7 @@ impl Dialog for Setup {
     fn show(&mut self, ui: &mut Ui, ide: &mut Ide) -> bool {
         // The brand's ground is dark whatever the IDE will look like: its fields and
         // boxes are drawn dark here, and the chosen colours come when Setup ends.
-        if !theme::p().dark {
+        if theme::theme().id != "dark" {
             theme::set_dark(ui.ctx(), true);
         }
         let screen = ui.ctx().content_rect();
@@ -324,15 +324,14 @@ impl Setup {
             ui.spacing_mut().item_spacing.x = 16.0;
             // Two cards side by side, as wide as the page lets them be.
             let w = ((ui.available_width() - 16.0) / 2.0).min(236.0);
-            for (dark, which, name) in [(true, ThemeChoice::Dark, "Dark"), (false, ThemeChoice::Light, "Light")] {
+            for (dark, which, name) in [(true, "dark", "Dark"), (false, "light", "Light")] {
                 let (r, resp) = ui.allocate_exact_size(vec2(w, w * 150.0 / 236.0), Sense::click());
                 if resp.gained_focus() {
                     resp.scroll_to_me(None);
                 }
                 let system_is = ui.ctx().system_theme() != Some(egui::Theme::Light);
-                let on =
-                    ide.settings.theme == which || (ide.settings.theme == ThemeChoice::System && system_is == dark);
-                preview(ui, r, dark);
+                let on = ide.settings.theme == which || (ide.settings.theme == SYSTEM_THEME && system_is == dark);
+                preview(ui, r, &theme::built_in(which, None));
                 let edge = if on {
                     Stroke::new(2.0, Color32::WHITE)
                 } else {
@@ -363,20 +362,21 @@ impl Setup {
                 }
                 resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, name));
                 if resp.clicked() {
-                    ide.settings.theme = which;
+                    ide.settings.theme = which.into();
                 }
             }
         });
-        let mut follow = ide.settings.theme == ThemeChoice::System;
+        let mut follow = ide.settings.theme == SYSTEM_THEME;
         if check(ui, &mut follow, "Follow the colours of the system").changed() {
             let dark_now = ui.ctx().system_theme() != Some(egui::Theme::Light);
             ide.settings.theme = if follow {
-                ThemeChoice::System
+                SYSTEM_THEME
             } else if dark_now {
-                ThemeChoice::Dark
+                "dark"
             } else {
-                ThemeChoice::Light
-            };
+                "light"
+            }
+            .into();
         }
         ui.add_space(14.0);
         ui.label(RichText::new("Size of the whole window").color(SOFT));

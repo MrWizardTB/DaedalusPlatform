@@ -356,6 +356,18 @@ pub struct Registry {
     pub package_managers: Vec<PackageManager>,
     /// Folders that are built or downloaded, never written by hand.
     pub generated_dirs: Vec<&'static str>,
+    /// Themes a plugin brings: an id and the text of a theme file (see [`crate::themes`]).
+    pub themes: Vec<(&'static str, &'static str)>,
+    pub icon_packs: Vec<IconPack>,
+}
+
+/// Icons that take the place of the built-in ones with the same names.
+#[derive(Clone, Debug)]
+pub struct IconPack {
+    pub id: &'static str,
+    pub name: &'static str,
+    /// SVGs by name; `<name>_dark` is the one for dark themes.
+    pub icons: &'static [(&'static str, &'static [u8])],
 }
 
 impl Registry {

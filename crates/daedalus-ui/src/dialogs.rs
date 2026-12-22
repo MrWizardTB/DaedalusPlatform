@@ -9,7 +9,7 @@ use daedalus_platform::ext::RunConfig;
 use daedalus_platform::git;
 use daedalus_platform::project;
 use daedalus_platform::search::{self, Hit};
-use daedalus_platform::settings::ThemeChoice;
+use daedalus_platform::settings::SYSTEM_THEME;
 use daedalus_platform::text::search::{Options, fuzzy};
 use egui::{
     Align2, Color32, Event, Id, Key, Layout, Margin, Modal, Rect, RichText, ScrollArea, Sense, Slider, Stroke, Ui,
@@ -1920,6 +1920,7 @@ enum Kind {
     Keymap,
     Editor,
     Font,
+    Scheme,
     OnSave,
     Plugins,
     Git,
@@ -1948,7 +1949,8 @@ fn pages(ide: &Ide) -> Vec<Page> {
         page(
             "Appearance & Behavior",
             "Appearance",
-            "colours colors theme dark light system size zoom scale whole window title bar",
+            "colours colors theme themes dark light high contrast toolbar system accent size zoom scale whole \
+             window title bar file",
             Kind::Appearance,
         ),
         page(
@@ -1966,6 +1968,12 @@ fn pages(ide: &Ide) -> Vec<Page> {
             Kind::Editor,
         ),
         page("Editor", "Font", "font size line height text code", Kind::Font),
+        page(
+            "Editor",
+            "Color Scheme",
+            "colours colors scheme code keyword string comment syntax highlighting editor theme",
+            Kind::Scheme,
+        ),
         page(
             "Editor",
             "On Save",
@@ -2154,6 +2162,7 @@ impl Dialog for Settings {
                                 Kind::Keymap => self.keymap(ui, ide),
                                 Kind::Editor => editor(ui, ide),
                                 Kind::Font => font(ui, ide),
+                                Kind::Scheme => scheme(ui, ide),
                                 Kind::OnSave => on_save(ui, ide),
                                 Kind::Plugins => plugins(ui, ide),
                                 Kind::Git => self.git_page(ui, ide),
@@ -2246,12 +2255,6 @@ pub fn choice<T: PartialEq + Copy>(ui: &mut Ui, now: &mut T, all: &[(T, &str)]) 
     });
 }
 
-const THEMES: [(ThemeChoice, &str); 3] = [
-    (ThemeChoice::Dark, "Dark"),
-    (ThemeChoice::Light, "Light"),
-    (ThemeChoice::System, "Like the system"),
-];
-
 fn slider(ui: &mut Ui, label: &str, v: &mut f32, range: std::ops::RangeInclusive<f32>, step: f64) {
     ui.horizontal(|ui| {
         // The name on the left, like every other setting.
@@ -2278,9 +2281,83 @@ fn slider(ui: &mut Ui, label: &str, v: &mut f32, range: std::ops::RangeInclusive
     });
 }
 
+/// Accent colours to pick from, besides the theme's own.
+const ACCENTS: [(&str, &str); 7] = [
+    ("#3574f0", "Blue"),
+    ("#5b7bff", "Indigo"),
+    ("#8b5cf6", "Violet"),
+    ("#e0518a", "Pink"),
+    ("#e08a55", "Orange"),
+    ("#2ba84a", "Green"),
+    ("#14a3b8", "Teal"),
+];
+
 fn appearance(ui: &mut Ui, ide: &mut Ide) {
-    name_label(ui, "Colours");
-    choice(ui, &mut ide.settings.theme, &THEMES);
+    let p = theme::p();
+    name_label(ui, "Theme");
+    theme_cards(ui, ide);
+    let system_dark = ui.ctx().system_theme() != Some(egui::Theme::Light);
+    let mut follow = ide.settings.theme == SYSTEM_THEME;
+    if check(ui, &mut follow, "Follow the system: Dark or Light as it is").changed() {
+        ide.settings.theme = if follow {
+            SYSTEM_THEME.into()
+        } else if system_dark {
+            "dark".into()
+        } else {
+            "light".into()
+        };
+    }
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 18.0;
+        let dir = crate::looks::themes_dir(&ide.env.config);
+        if widgets::link(ui, "Open the themes folder").clicked() {
+            let opened = std::fs::create_dir_all(&dir)
+                .map_err(|e| e.to_string())
+                .and_then(|()| daedalus_platform::process::open_with_system(&dir));
+            if let Err(e) = opened {
+                ide.note(Tone::Error, "The themes folder was not opened", &e);
+            }
+        }
+        if widgets::link(ui, "Read the themes again").clicked() {
+            ide.looks.read(&ide.registry, &ide.env.config);
+            ide.looks.told.clear();
+            ide.apply_look();
+        }
+        if widgets::link(ui, "Save these colours as a theme file").clicked() {
+            save_theme_file(ide, &dir);
+        }
+    });
+    ui.label(
+        RichText::new("A theme is a .toml file of colours in the themes folder; see docs/themes.md.")
+            .color(p.faint)
+            .font(theme::ui(12.0)),
+    );
+    ui.add_space(8.0);
+    name_label(ui, "Accent colour");
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        let now = ide.settings.accent.clone();
+        if widgets::swatch(ui, None, now.is_empty(), "The theme's own").clicked() {
+            ide.settings.accent.clear();
+        }
+        for (hex, name) in ACCENTS {
+            if widgets::swatch(ui, theme::parse(hex), now.eq_ignore_ascii_case(hex), name).clicked() {
+                ide.settings.accent = hex.into();
+            }
+        }
+        ui.add_space(8.0);
+        let mut c = theme::parse(&now).unwrap_or(p.accent);
+        let custom = !now.is_empty() && !ACCENTS.iter().any(|(h, _)| now.eq_ignore_ascii_case(h));
+        if egui::widgets::color_picker::color_edit_button_srgba(ui, &mut c, egui::widgets::color_picker::Alpha::Opaque)
+            .on_hover_text("Any colour")
+            .changed()
+        {
+            ide.settings.accent = theme::hex(c);
+        }
+        if custom {
+            ui.label(RichText::new(&now).color(p.dim).font(theme::mono(12.0)));
+        }
+    });
     ui.add_space(8.0);
     name_label(ui, "Size of the whole window");
     choice(
@@ -2297,6 +2374,249 @@ fn appearance(ui: &mut Ui, ide: &mut Ide) {
     ui.add_space(8.0);
     name_label(ui, "Window");
     check(ui, &mut ide.settings.system_title_bar, "Use the system title bar");
+}
+
+/// Every theme as a small picture of the window; the chosen one is marked.
+fn theme_cards(ui: &mut Ui, ide: &mut Ide) {
+    let p = theme::p();
+    let (w, h) = (152.0, 96.0);
+    let per_row = (((ui.available_width() + 12.0) / (w + 12.0)).floor() as usize).max(1);
+    let choices = ide.looks.themes.clone();
+    for row in choices.chunks(per_row) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 12.0;
+            for c in row {
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                    let (r, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
+                    let on = ide.settings.theme == c.id;
+                    match &c.file {
+                        Ok(file) => {
+                            let accent = theme::parse(&ide.settings.accent);
+                            let (t, _) = theme::build(&c.id, file, accent);
+                            preview(ui, r, &t);
+                        }
+                        Err(_) => {
+                            ui.painter().rect_filled(r, 8.0, p.hover);
+                            icons::mono(ui.painter(), "warning", r.center(), 20.0, p.yellow);
+                        }
+                    }
+                    let edge = if on {
+                        Stroke::new(2.0, p.accent)
+                    } else if resp.hovered() {
+                        Stroke::new(1.0, p.dim)
+                    } else {
+                        Stroke::new(1.0, p.edge)
+                    };
+                    ui.painter().rect_stroke(r, 8.0, edge, egui::StrokeKind::Inside);
+                    if resp.has_focus() {
+                        ui.painter().rect_stroke(
+                            r.expand(3.0),
+                            10.0,
+                            Stroke::new(1.5, p.focus),
+                            egui::StrokeKind::Inside,
+                        );
+                    }
+                    if resp.gained_focus() {
+                        resp.scroll_to_me(None);
+                    }
+                    let name = &c.name;
+                    let color = if c.file.is_ok() { p.text } else { p.dim };
+                    ui.label(RichText::new(name).color(color));
+                    let resp = match &c.file {
+                        Err(e) => resp.on_hover_text(format!("It cannot be read: {e}")),
+                        Ok(_) => match &c.source {
+                            crate::looks::Source::File(path) => resp.on_hover_text(ide.env.short(path)),
+                            crate::looks::Source::Plugin => resp.on_hover_text("From a plugin"),
+                            crate::looks::Source::BuiltIn => resp,
+                        },
+                    };
+                    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, name));
+                    if resp.clicked() && c.file.is_ok() {
+                        ide.settings.theme = c.id.clone();
+                    }
+                });
+            }
+        });
+        ui.add_space(4.0);
+    }
+}
+
+/// The colours in use, every one written out, as a new file of the themes folder.
+fn save_theme_file(ide: &mut Ide, dir: &Path) {
+    let mut file = theme::export(theme::theme());
+    file.name = format!("My {}", file.name.trim_start_matches("My "));
+    let stem = daedalus_platform::themes::file_name(&file.name);
+    let (mut path, mut n) = (dir.join(format!("{stem}.toml")), 2);
+    while path.exists() {
+        path = dir.join(format!("{stem}-{n}.toml"));
+        n += 1;
+    }
+    let written = std::fs::create_dir_all(dir)
+        .map_err(|e| e.to_string())
+        .and_then(|()| project::write_file(&path, &file.to_text()));
+    match written {
+        Ok(()) => {
+            ide.looks.read(&ide.registry, &ide.env.config);
+            if let Some(id) = path.file_stem().and_then(|s| s.to_str()) {
+                ide.settings.theme = format!("file:{id}");
+                ide.settings.scheme.clear();
+            }
+            let at = ide.env.short(&path);
+            ide.note(
+                Tone::Info,
+                "The theme was saved",
+                &format!("{at}: change its colours there, then Read the themes again."),
+            );
+        }
+        Err(e) => ide.note(Tone::Error, "The theme was not saved", &e),
+    }
+}
+
+/// The kinds of code one can colour, as the page lists them.
+const CODE_KINDS: [(&str, &str); 14] = [
+    ("keyword", "Keyword"),
+    ("string", "String"),
+    ("escape", "Escape in a string"),
+    ("number", "Number"),
+    ("comment", "Comment"),
+    ("function", "Function"),
+    ("type", "Type"),
+    ("constant", "Constant"),
+    ("property", "Property"),
+    ("variable", "Variable"),
+    ("tag", "Tag"),
+    ("attribute", "Attribute"),
+    ("text", "Other text"),
+    ("heading", "Heading (Markdown)"),
+];
+
+/// Some code and the kind of each piece, to show the colours.
+const SCHEME_SAMPLE: &[&[(&str, &str)]] = &[
+    &[("// Every price, once per item", "comment")],
+    &[
+        ("export ", "keyword"),
+        ("function ", "keyword"),
+        ("total", "function"),
+        ("(", "text"),
+        ("cart", "variable"),
+        (") {", "text"),
+    ],
+    &[
+        ("  const ", "keyword"),
+        ("LIMIT", "constant"),
+        (" = ", "text"),
+        ("100", "number"),
+        (";", "text"),
+    ],
+    &[
+        ("  return ", "keyword"),
+        ("cart", "variable"),
+        (".", "text"),
+        ("items", "property"),
+        (".", "text"),
+        ("map", "function"),
+        ("(", "text"),
+        ("i", "variable"),
+        (" => ", "text"),
+        ("i", "variable"),
+        (".", "text"),
+        ("price", "property"),
+        (");", "text"),
+    ],
+    &[("}", "text")],
+    &[
+        ("<", "text"),
+        ("Cart ", "tag"),
+        ("title", "attribute"),
+        ("=", "text"),
+        ("\"Shop\\n\"", "string"),
+        (" />", "text"),
+    ],
+];
+
+fn scheme(ui: &mut Ui, ide: &mut Ide) {
+    let p = theme::p();
+    name_label(ui, "Colours of the editor");
+    let mut names = vec!["The theme's own".to_string()];
+    names.extend(
+        ide.looks
+            .themes
+            .iter()
+            .filter(|c| c.file.is_ok())
+            .map(|c| c.name.clone()),
+    );
+    let ids: Vec<String> = std::iter::once(String::new())
+        .chain(ide.looks.themes.iter().filter(|c| c.file.is_ok()).map(|c| c.id.clone()))
+        .collect();
+    let now = ids
+        .iter()
+        .position(|i| *i == ide.settings.scheme)
+        .and_then(|i| names.get(i))
+        .cloned()
+        .unwrap_or_else(|| names[0].clone());
+    if let Some(i) = widgets::dropdown(ui, Id::unique("scheme"), &now, &names, 280.0) {
+        ide.settings.scheme = ids[i].clone();
+    }
+    ui.add_space(8.0);
+    // The code as it will look, in the editor's colours.
+    let t = theme::theme();
+    let size = ide.settings.font_size;
+    let step = (size * 1.5).round();
+    let (r, _) = ui.allocate_exact_size(
+        vec2(ui.available_width(), step * SCHEME_SAMPLE.len() as f32 + 20.0),
+        Sense::hover(),
+    );
+    ui.painter().rect(
+        r,
+        6.0,
+        t.editor.editor,
+        Stroke::new(1.0, p.line),
+        egui::StrokeKind::Inside,
+    );
+    let clip = ui.painter().with_clip_rect(r.shrink(1.0));
+    let colour = |k: &str| t.code[theme::KINDS.iter().position(|(n, _)| *n == k).unwrap_or(0)];
+    for (n, line) in SCHEME_SAMPLE.iter().enumerate() {
+        let mut job = egui::text::LayoutJob::default();
+        for (piece, k) in *line {
+            job.append(piece, 0.0, egui::TextFormat::simple(theme::mono(size), colour(k)));
+        }
+        let g = ui.painter().layout_job(job);
+        let y = r.top() + 10.0 + step * n as f32 + (step - g.size().y) / 2.0;
+        clip.galley(pos2(r.left() + 14.0, y), g, t.editor.text);
+    }
+    ui.add_space(8.0);
+    name_label(ui, "Colours of code");
+    egui::Grid::new("code colours")
+        .num_columns(3)
+        .spacing(vec2(14.0, 4.0))
+        .show(ui, |ui| {
+            for (k, name) in CODE_KINDS {
+                let i = theme::KINDS.iter().position(|(n, _)| *n == k).unwrap_or(0);
+                let mut c = t.code[i];
+                ui.label(name);
+                if egui::widgets::color_picker::color_edit_button_srgba(
+                    ui,
+                    &mut c,
+                    egui::widgets::color_picker::Alpha::Opaque,
+                )
+                .changed()
+                {
+                    ide.settings.code_colors.insert(k.to_string(), theme::hex(c));
+                }
+                if ide.settings.code_colors.contains_key(k) {
+                    if widgets::link(ui, "As the theme").clicked() {
+                        ide.settings.code_colors.remove(k);
+                    }
+                } else {
+                    ui.label("");
+                }
+                ui.end_row();
+            }
+        });
+    if !ide.settings.code_colors.is_empty() && widgets::link(ui, "Every colour as the theme has it").clicked() {
+        ide.settings.code_colors.clear();
+    }
 }
 
 fn system(ui: &mut Ui, ide: &mut Ide) {
@@ -2522,38 +2842,57 @@ impl Settings {
 
 // ---- the first start: crate::setup --------------------------------------------
 
-/// A small drawing of the window in the other colours.
-pub(crate) fn preview(ui: &Ui, r: Rect, dark: bool) {
-    let c = |d: u32, l: u32| {
-        let [_, r, g, b] = if dark { d } else { l }.to_be_bytes();
-        Color32::from_rgb(r, g, b)
-    };
-    let q = ui.painter();
-    q.rect_filled(r, 8.0, c(0x2b2d30, 0xf7f8fa));
-    let ed = Rect::from_min_max(r.min + vec2(66.0, 18.0), r.max - vec2(1.0, 27.0));
-    q.rect_filled(ed, 0.0, c(0x1e1f22, 0xffffff));
-    for (i, w) in [30.0, 24.0, 36.0, 22.0, 28.0].iter().enumerate() {
-        let y = r.top() + 30.0 + i as f32 * 14.0;
+/// A small drawing of the window in a theme's colours: its toolbar, tree and code.
+pub(crate) fn preview(ui: &Ui, r: Rect, t: &theme::Theme) {
+    use daedalus_platform::syntax::Token;
+    let q = ui.painter().with_clip_rect(r);
+    let code_of = |k: Token| t.code[theme::KINDS.iter().position(|(_, x)| *x == k).unwrap_or(0)];
+    q.rect_filled(r, 8.0, t.ui.panel);
+    let bar = Rect::from_min_max(r.min, pos2(r.right(), r.top() + 16.0));
+    q.rect_filled(
+        bar,
+        egui::CornerRadius {
+            nw: 8,
+            ne: 8,
+            sw: 0,
+            se: 0,
+        },
+        t.toolbar.panel,
+    );
+    for (i, w) in [14.0, 26.0, 18.0].iter().enumerate() {
         q.rect_filled(
-            Rect::from_min_size(pos2(r.left() + 12.0 + (i % 3) as f32 * 5.0, y), vec2(*w, 4.0)),
+            Rect::from_min_size(
+                pos2(r.left() + 10.0 + i as f32 * 34.0, bar.center().y - 2.0),
+                vec2(*w, 4.0),
+            ),
             2.0,
-            c(0x6f737a, 0xa6a9b2),
+            t.toolbar.dim,
         );
     }
+    let ed = Rect::from_min_max(r.min + vec2(66.0, 18.0), r.max - vec2(1.0, 27.0));
+    q.rect_filled(ed, 0.0, t.editor.editor);
+    for (i, w) in [30.0, 24.0, 36.0, 22.0, 28.0].iter().enumerate() {
+        let y = r.top() + 30.0 + i as f32 * 14.0;
+        let row = Rect::from_min_size(pos2(r.left() + 12.0 + (i % 3) as f32 * 5.0, y), vec2(*w, 4.0));
+        if i == 1 {
+            q.rect_filled(row.expand2(vec2(3.0, 3.0)), 2.0, t.ui.selected);
+        }
+        q.rect_filled(row, 2.0, t.ui.dim);
+    }
     let code = [
-        (0.0, 26.0, 0xcf8e6d, 0x0a34b0),
-        (30.0, 44.0, 0x56a8f5, 0x00627a),
-        (12.0, 60.0, 0x6aab73, 0x0b7a1e),
-        (12.0, 34.0, 0xbcbec4, 0x3a3d46),
-        (50.0, 30.0, 0x2aacb8, 0x1750eb),
-        (0.0, 12.0, 0xbcbec4, 0x3a3d46),
+        (0.0, 26.0, Token::Keyword),
+        (30.0, 44.0, Token::Function),
+        (12.0, 60.0, Token::String),
+        (12.0, 34.0, Token::Text),
+        (50.0, 30.0, Token::Number),
+        (0.0, 12.0, Token::Comment),
     ];
     let rows = [0.0, 0.0, 1.0, 2.0, 2.0, 3.0];
-    for ((x, w, d, l), y) in code.into_iter().zip(rows) {
+    for ((x, w, k), y) in code.into_iter().zip(rows) {
         q.rect_filled(
             Rect::from_min_size(ed.min + vec2(14.0 + x, 16.0 + y * 17.0), vec2(w, 5.0)),
             2.0,
-            c(d, l),
+            code_of(k),
         );
     }
 }
@@ -2579,6 +2918,7 @@ mod tests {
 
     #[test]
     fn a_field_in_a_new_dialog_takes_what_is_typed() {
+        let _one = theme::TESTS.lock();
         let ctx = egui::Context::default();
         theme::install(&ctx, Color32::BLUE);
         let (mut first, mut value, mut below) = (true, String::new(), String::new());
