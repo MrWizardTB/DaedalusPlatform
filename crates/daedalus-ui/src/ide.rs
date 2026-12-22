@@ -176,6 +176,8 @@ pub struct Ide {
     pub watching: bool,
     /// Files in the order they were looked at.
     pub seen: Vec<PathBuf>,
+    /// Files whose tabs were closed, the last one last: for Reopen Closed Tab.
+    pub closed: Vec<PathBuf>,
 }
 
 pub struct Setup {
@@ -263,6 +265,7 @@ impl Ide {
             quit: false,
             watching: false,
             seen: Vec::new(),
+            closed: Vec::new(),
         };
         ide.apply_look();
         let home = ide.env.home.clone();
@@ -438,6 +441,7 @@ impl Ide {
         self.commit_message.clear();
         self.set_zen(false);
         self.last_edit = None;
+        self.closed.clear();
         true
     }
 
@@ -692,6 +696,17 @@ impl Ide {
     }
 
     /// Closes a tab; its file is saved first.
+    /// Opens the file of the tab closed last, if it is not open again already.
+    pub fn reopen_closed(&mut self) {
+        while let Some(p) = self.closed.pop() {
+            let open = self.tabs.iter().any(|t| t.path.as_ref() == Some(&p));
+            if !open && p.is_file() {
+                self.open(&p);
+                return;
+            }
+        }
+    }
+
     pub fn close_tab(&mut self, i: usize) {
         if i >= self.tabs.len() || !self.save_tab(i) {
             return;
@@ -699,6 +714,8 @@ impl Ide {
         let t = self.tabs.remove(i);
         if let (Some(p), Content::Editor(_)) = (&t.path, &t.content) {
             self.code.closed(p);
+            self.closed.retain(|c| c != p);
+            self.closed.push(p.clone());
         }
         if self.active > i || self.active >= self.tabs.len() {
             self.active = self.active.saturating_sub(1);

@@ -5,6 +5,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use daedalus_platform::project;
+use daedalus_platform::text::search::fuzzy;
 use egui::{Align2, Color32, CursorIcon, Painter, Popup, Rect, Response, Sense, Stroke, Ui, pos2, vec2};
 
 use crate::ext::{Side, ToolWindow};
@@ -420,8 +421,43 @@ pub fn label(ui: &mut Ui, text: &str) {
 
 fn git_menu(ui: &mut Ui, ide: &mut Ide) {
     ui.spacing_mut().item_spacing.y = 0.0;
+    // As in WebStorm: a field on top narrows the actions and branches as you type.
+    let id = egui::Id::unique("branch search");
+    // A popup that was not drawn a moment ago was just opened: it starts empty, with the keyboard.
+    let pass = ui.ctx().cumulative_pass_nr();
+    let fresh = ui
+        .data(|d| d.get_temp::<u64>(id.with("pass")))
+        .is_none_or(|last| pass > last + 2);
+    let mut query: String = if fresh {
+        String::new()
+    } else {
+        ui.data(|d| d.get_temp(id)).unwrap_or_default()
+    };
+    let field = widgets::field(
+        ui,
+        id.with("field"),
+        &mut query,
+        "Search for branches and actions",
+        300.0,
+    );
+    if fresh {
+        field.request_focus();
+    }
+    ui.data_mut(|d| {
+        d.insert_temp(id, query.clone());
+        d.insert_temp(id.with("pass"), pass);
+    });
+    ui.add_space(4.0);
+    let fits = |name: &str| fuzzy(query.trim(), name).is_some();
+    let names: Vec<(String, String)> = ide
+        .actions
+        .iter()
+        .map(|a| (a.id.clone(), a.name.trim_start_matches('-').to_string()))
+        .collect();
     for id in ["pull", "commit", "push", "fetch", "branch"] {
-        action_item(ui, ide, id);
+        if names.iter().any(|(i, n)| i == id && fits(n)) {
+            action_item(ui, ide, id);
+        }
     }
     let Some(g) = ide.git.clone() else { return };
     egui::ScrollArea::vertical()
@@ -433,7 +469,7 @@ fn git_menu(ui: &mut Ui, ide: &mut Ide) {
                 let list: Vec<_> = g
                     .branches
                     .iter()
-                    .filter(|b| b.1 == remote)
+                    .filter(|b| b.1 == remote && fits(&b.0))
                     .filter(|b| {
                         !remote
                             || !g
@@ -447,7 +483,7 @@ fn git_menu(ui: &mut Ui, ide: &mut Ide) {
                     continue;
                 }
                 widgets::menu_line(ui);
-                label(ui, if remote { "On the Server" } else { "Branches" });
+                label(ui, if remote { "Remote" } else { "Local" });
                 for (name, _) in list {
                     let here = *name == g.branch;
                     // The branch in use is marked, not greyed out: it is the one thing to find here.
@@ -658,6 +694,11 @@ fn editors(ui: &mut Ui, ide: &mut Ide, rect: Rect) {
                 }
             });
         });
+    }
+    // The last tab may have been closed by its own button just now.
+    if ide.tabs.is_empty() {
+        nothing_open(ui, ide, rect);
+        return;
     }
     let at = ide.active.min(ide.tabs.len() - 1);
     ide.active = at;

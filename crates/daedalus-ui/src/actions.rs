@@ -353,6 +353,14 @@ pub fn all() -> Vec<Action> {
         )
         .when(has_project),
         a("close-tab", "Close Tab", "View", "Ctrl+F4", |i| i.close_tab(i.active)).when(|i| !i.tabs.is_empty()),
+        a(
+            "reopen-tab",
+            "Reopen Closed Tab",
+            "View",
+            "Ctrl+Shift+T",
+            Ide::reopen_closed,
+        )
+        .when(|i| !i.closed.is_empty()),
         a("zen", "Toggle Zen Mode", "View", "", |i| i.set_zen(!i.zen)).icon("zen"),
         a("sticky-lines", "Show or Hide Sticky Lines", "View", "", |i| {
             i.settings.sticky_lines = !i.settings.sticky_lines;
