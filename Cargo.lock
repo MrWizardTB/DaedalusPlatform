@@ -688,7 +688,7 @@ checksum = "f27ae1dd37df86211c42e150270f82743308803d90a6f6e6651cd730d5e1732f"
 
 [[package]]
 name = "daedalus-platform"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "daedalus-text",
  "git2",
@@ -701,14 +701,14 @@ dependencies = [
 
 [[package]]
 name = "daedalus-text"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "ropey",
 ]
 
 [[package]]
 name = "daedalus-ui"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "daedalus-platform",
  "eframe",

@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/daedalus-text", "crates/daedalus-platform", "crates/daedalus-ui"]
 
 [workspace.package]
-version = "1.0.1"
+version = "1.0.2"
 edition = "2024"
 rust-version = "1.95"
 license-file = "LICENSE"
