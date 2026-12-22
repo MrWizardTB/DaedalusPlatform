@@ -16,6 +16,7 @@ pub mod dialogs;
 pub mod diff;
 pub mod editor;
 pub mod ext;
+pub mod fonts;
 pub mod icons;
 pub mod ide;
 pub mod keys;

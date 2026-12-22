@@ -558,20 +558,36 @@ pub fn terminal(i: u8) -> Color32 {
 
 // ---- fonts ------------------------------------------------------------------
 
+/// The interface's text size the user chose, against the normal 13.
+static UI_SCALE: AtomicU32 = AtomicU32::new(0x3f80_0000);
+
+fn scaled(size: f32) -> f32 {
+    (size * f32::from_bits(UI_SCALE.load(Ordering::Relaxed))).round()
+}
+
+/// The size of the interface's text (13 is normal); code has its own.
+pub fn set_ui_size(ctx: &egui::Context, size: f32) {
+    let k = (size / 13.0).clamp(0.75, 1.6);
+    if UI_SCALE.swap(k.to_bits(), Ordering::Relaxed) != k.to_bits() {
+        let p = current().ui;
+        ctx.all_styles_mut(|s| style(s, &p));
+    }
+}
+
 pub fn ui(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Proportional)
+    FontId::new(scaled(size), FontFamily::Proportional)
 }
 
 pub fn medium(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Name("medium".into()))
+    FontId::new(scaled(size), FontFamily::Name("medium".into()))
 }
 
 pub fn semibold(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Name("semibold".into()))
+    FontId::new(scaled(size), FontFamily::Name("semibold".into()))
 }
 
 pub fn light(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Name("light".into()))
+    FontId::new(scaled(size), FontFamily::Name("light".into()))
 }
 
 /// The brand's face (Albert Sans Light), only where the brand speaks: the splash
@@ -584,7 +600,7 @@ pub fn mono(size: f32) -> FontId {
     FontId::new(size, FontFamily::Monospace)
 }
 
-fn fonts() -> FontDefinitions {
+fn fonts(chosen: &crate::fonts::Chosen) -> FontDefinitions {
     let mut f = FontDefinitions::empty();
     let mut add = |name: &str, bytes: &'static [u8]| {
         f.font_data.insert(name.into(), Arc::new(FontData::from_static(bytes)));
@@ -598,19 +614,80 @@ fn fonts() -> FontDefinitions {
         "mono",
         include_bytes!("../../../assets/fonts/JetBrainsMono-Regular.ttf"),
     );
-    // What the interface font lacks (arrows, Greek, Cyrillic) comes from the code font.
-    for (family, name) in [
-        (FontFamily::Proportional, "regular"),
-        (FontFamily::Name("medium".into()), "medium"),
-        (FontFamily::Name("semibold".into()), "semibold"),
-        (FontFamily::Name("light".into()), "light"),
-        (FontFamily::Name("brand".into()), "brand"),
-    ] {
-        f.families.insert(family, vec![name.into(), "mono".into()]);
+    // The user's fonts come first; the bundled ones stay behind them for what they
+    // lack, and what the interface font lacks (arrows, Greek, Cyrillic) comes from the
+    // code font.
+    let mut first = |family: &str, own: Option<&Arc<FontData>>| -> Vec<String> {
+        let name = format!("user {family}");
+        match own {
+            Some(d) => {
+                f.font_data.insert(name.clone(), d.clone());
+                vec![name]
+            }
+            None => Vec::new(),
+        }
+    };
+    let ui = chosen.ui.as_ref();
+    let lists = [
+        (FontFamily::Proportional, "regular", first("regular", ui.map(|u| &u[0]))),
+        (
+            FontFamily::Name("medium".into()),
+            "medium",
+            first("medium", ui.map(|u| &u[1])),
+        ),
+        (
+            FontFamily::Name("semibold".into()),
+            "semibold",
+            first("semibold", ui.map(|u| &u[2])),
+        ),
+        (
+            FontFamily::Name("light".into()),
+            "light",
+            first("light", ui.map(|u| &u[3])),
+        ),
+        (FontFamily::Name("brand".into()), "brand", Vec::new()),
+    ];
+    let code = first("code", chosen.editor.as_ref());
+    for (family, name, mut list) in lists {
+        list.extend([name.to_string(), "mono".to_string()]);
+        f.families.insert(family, list);
     }
-    f.families
-        .insert(FontFamily::Monospace, vec!["mono".into(), "regular".into()]);
+    let mut list = code;
+    list.extend(["mono".to_string(), "regular".to_string()]);
+    f.families.insert(FontFamily::Monospace, list);
     f
+}
+
+/// Puts fonts in use: the bundled ones, behind any the user chose (already checked).
+pub fn set_fonts(ctx: &egui::Context, chosen: &crate::fonts::Chosen) {
+    ctx.set_fonts(fonts(chosen));
+}
+
+/// Code into a layout. Without ligatures every sign of a run of signs is a piece of
+/// its own: a font joins signs (`=>`, `!=`, `===`) only within one piece, and
+/// `LayoutJob::append` would join pieces of the same look.
+pub fn append_code(job: &mut egui::text::LayoutJob, text: &str, format: egui::TextFormat, ligatures: bool) {
+    if ligatures || !text.bytes().any(|b| b.is_ascii_punctuation()) {
+        job.append(text, 0.0, format);
+        return;
+    }
+    let push = |job: &mut egui::text::LayoutJob, piece: &str| {
+        let at = job.text.len();
+        job.text.push_str(piece);
+        let range = egui::text::ByteIndex(at)..egui::text::ByteIndex(job.text.len());
+        job.sections.push(egui::text::LayoutSection::new(range, format.clone()));
+    };
+    let mut start = 0;
+    let mut was_sign = false;
+    for (i, c) in text.char_indices() {
+        let sign = c.is_ascii_punctuation();
+        if sign && was_sign {
+            push(job, &text[start..i]);
+            start = i;
+        }
+        was_sign = sign;
+    }
+    push(job, &text[start..]);
 }
 
 /// Called once, before the first frame: the product's colour and the fonts.
@@ -619,7 +696,7 @@ pub fn install(ctx: &egui::Context, accent: Color32) {
         u32::from_be_bytes([0, accent.r(), accent.g(), accent.b()]),
         Ordering::Relaxed,
     );
-    ctx.set_fonts(fonts());
+    ctx.set_fonts(fonts(&crate::fonts::Chosen::default()));
     set(ctx, built_in("dark", None));
 }
 
@@ -784,6 +861,22 @@ mod tests {
         assert_eq!(t.ui.text, base(false).text);
         assert_eq!(t.code[kind(Token::Keyword)], rgb(0xff0000));
         assert_eq!(problems.len(), 3, "{problems:?}");
+    }
+
+    #[test]
+    fn signs_stay_apart_without_ligatures() {
+        let f = egui::TextFormat::default();
+        let mut job = egui::text::LayoutJob::default();
+        append_code(&mut job, "a => b !== c", f.clone(), false);
+        let pieces: Vec<&str> = job
+            .sections
+            .iter()
+            .map(|s| &job.text[s.byte_range.start.0..s.byte_range.end.0])
+            .collect();
+        assert_eq!(pieces, ["a =", "> b !", "=", "= c"]);
+        let mut job = egui::text::LayoutJob::default();
+        append_code(&mut job, "a => b", f, true);
+        assert_eq!(job.sections.len(), 1);
     }
 
     #[test]

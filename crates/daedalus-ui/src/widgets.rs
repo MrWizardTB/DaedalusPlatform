@@ -547,3 +547,82 @@ pub fn menu_of<R>(button: &Response, add: impl FnOnce(&mut Ui) -> R) -> Option<R
         })
         .map(|r| r.inner)
 }
+
+/// A field that opens a list with a search field on top, for long lists (fonts).
+/// `items` are (shown name, small note); returns the picked item's place.
+pub fn dropdown_find(ui: &mut Ui, id: Id, now: &str, items: &[(String, &str)], width: f32) -> Option<usize> {
+    let p = theme::p();
+    let (r, resp) = ui.allocate_exact_size(vec2(width, 28.0), Sense::click());
+    let r = r.shrink2(vec2(0.0, 1.0));
+    let fill = if resp.hovered() { p.hover } else { p.field };
+    ui.painter().rect(
+        r,
+        theme::R_FIELD,
+        fill,
+        Stroke::new(1.0, p.field_edge),
+        egui::StrokeKind::Inside,
+    );
+    focus_ring(ui, &resp, r.expand(2.0), theme::R_FIELD + 2.0);
+    let clip = ui
+        .painter()
+        .with_clip_rect(r.shrink2(vec2(10.0, 0.0)).with_max_x(r.right() - 26.0));
+    clip.text(
+        pos2(r.left() + 10.0, r.center().y),
+        Align2::LEFT_CENTER,
+        now,
+        theme::ui(13.0),
+        p.text,
+    );
+    icons::mono(
+        ui.painter(),
+        "chevron-down",
+        pos2(r.right() - 14.0, r.center().y),
+        14.0,
+        p.dim,
+    );
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, now));
+    let query_id = id.with("query");
+    let mut picked = None;
+    let shown = egui::Popup::menu(&resp)
+        .id(id)
+        .frame(popup_frame())
+        .width(width)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            let mut q: String = ui.data(|d| d.get_temp(query_id)).unwrap_or_default();
+            let field_id = id.with("field");
+            field(ui, field_id, &mut q, "Type to find", width - 12.0);
+            if ui.memory(|m| m.focused().is_none()) {
+                ui.memory_mut(|m| m.request_focus(field_id));
+            }
+            let words = q.to_lowercase();
+            ui.add_space(4.0);
+            egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
+                let mut n = 0;
+                for (i, (name, note)) in items.iter().enumerate() {
+                    if !words.is_empty() && !name.to_lowercase().contains(&words) {
+                        continue;
+                    }
+                    n += 1;
+                    // Long lists draw only what may be seen.
+                    if n > 300 {
+                        break;
+                    }
+                    if menu_item(ui, if name == now { "check" } else { "" }, name, note, true).clicked() {
+                        picked = Some(i);
+                    }
+                }
+                if n == 0 {
+                    ui.label(egui::RichText::new("Nothing has that name.").color(p.dim));
+                }
+            });
+            ui.data_mut(|d| d.insert_temp(query_id, q));
+        });
+    if picked.is_some() {
+        egui::Popup::close_id(ui.ctx(), id);
+    }
+    if shown.is_none() {
+        ui.data_mut(|d| d.remove::<String>(query_id));
+    }
+    picked
+}

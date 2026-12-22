@@ -36,6 +36,12 @@ pub struct Settings {
     pub zoom: f32,
     pub font_size: f32,
     pub line_height: f32,
+    /// Signs such as `=>` and `!=` drawn as one, in fonts that have them.
+    pub ligatures: bool,
+    /// Long lines go on in the next row instead of past the right edge.
+    pub soft_wrap: bool,
+    /// Spaces and tabs shown as dots and arrows.
+    pub show_whitespace: bool,
     pub line_numbers: bool,
     pub indent_guides: bool,
     /// The first lines of the blocks the screen is in stay at its top.
@@ -79,6 +85,9 @@ impl Default for Settings {
             zoom: 1.0,
             font_size: 13.0,
             line_height: 1.6,
+            ligatures: false,
+            soft_wrap: false,
+            show_whitespace: false,
             line_numbers: true,
             indent_guides: true,
             sticky_lines: true,

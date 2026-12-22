@@ -1950,7 +1950,7 @@ fn pages(ide: &Ide) -> Vec<Page> {
             "Appearance & Behavior",
             "Appearance",
             "colours colors theme themes dark light high contrast toolbar system accent size zoom scale whole \
-             window title bar file",
+             window title bar file font interface menus",
             Kind::Appearance,
         ),
         page(
@@ -1967,7 +1967,12 @@ fn pages(ide: &Ide) -> Vec<Page> {
              parameter names git blame who wrote author",
             Kind::Editor,
         ),
-        page("Editor", "Font", "font size line height text code", Kind::Font),
+        page(
+            "Editor",
+            "Font",
+            "font fonts family size line height text code ligatures monospaced folder installed",
+            Kind::Font,
+        ),
         page(
             "Editor",
             "Color Scheme",
@@ -2359,6 +2364,10 @@ fn appearance(ui: &mut Ui, ide: &mut Ide) {
         }
     });
     ui.add_space(8.0);
+    name_label(ui, "Font of menus and windows");
+    font_choice(ui, ide, false);
+    slider(ui, "Size", &mut ide.settings.ui_font_size, 11.0..=17.0, 1.0);
+    ui.add_space(8.0);
     name_label(ui, "Size of the whole window");
     choice(
         ui,
@@ -2654,9 +2663,17 @@ fn editor(ui: &mut Ui, ide: &mut Ide) {
 const SAMPLE: &str = "function total(cart) {\n  // Every price, once per item\n  return cart.reduce((sum, item) => sum + item.price, 0);\n}";
 
 fn font(ui: &mut Ui, ide: &mut Ide) {
+    name_label(ui, "Font");
+    font_choice(ui, ide, true);
+    ui.add_space(4.0);
     let s = &mut ide.settings;
     slider(ui, "Font size", &mut s.font_size, 9.0..=28.0, 1.0);
     slider(ui, "Line height", &mut s.line_height, 1.2..=2.2, 0.05);
+    check(
+        ui,
+        &mut s.ligatures,
+        "Ligatures: signs such as => and != drawn as one, in fonts that have them",
+    );
     ui.add_space(8.0);
     let p = theme::p();
     let size = s.font_size;
@@ -2664,19 +2681,99 @@ fn font(ui: &mut Ui, ide: &mut Ide) {
     let width = ui.available_width();
     let lines = SAMPLE.lines().count() as f32;
     let (r, _) = ui.allocate_exact_size(vec2(width, step * lines + 24.0), Sense::hover());
-    ui.painter()
-        .rect(r, 6.0, p.editor, Stroke::new(1.0, p.line), egui::StrokeKind::Inside);
+    let t = theme::theme();
+    ui.painter().rect(
+        r,
+        6.0,
+        t.editor.editor,
+        Stroke::new(1.0, p.line),
+        egui::StrokeKind::Inside,
+    );
     let clip = ui.painter().with_clip_rect(r.shrink(1.0));
     for (n, line) in SAMPLE.lines().enumerate() {
-        let y = r.top() + 12.0 + step * n as f32 + step / 2.0;
-        clip.text(
-            pos2(r.left() + 14.0, y),
-            Align2::LEFT_CENTER,
+        let mut job = egui::text::LayoutJob::default();
+        theme::append_code(
+            &mut job,
             line,
-            theme::mono(size),
-            p.text,
+            egui::TextFormat::simple(theme::mono(size), t.editor.text),
+            s.ligatures,
         );
+        let g = ui.painter().layout_job(job);
+        let y = r.top() + 12.0 + step * n as f32 + (step - g.size().y) / 2.0;
+        clip.galley(pos2(r.left() + 14.0, y), g, t.editor.text);
     }
+    ui.add_space(8.0);
+    fonts_folder(ui, ide);
+}
+
+/// The font of the editor (`code`) or of the interface, from the fonts there are.
+fn font_choice(ui: &mut Ui, ide: &mut Ide, code: bool) {
+    let p = theme::p();
+    let only_id = Id::unique("only code fonts");
+    let mut only = ui.data(|d| d.get_temp::<bool>(only_id)).unwrap_or(true);
+    let bundled = if code {
+        "JetBrains Mono (comes with the IDE)"
+    } else {
+        "Inter (comes with the IDE)"
+    };
+    let Some(families) = ide.looks.families.clone() else {
+        ide.find_fonts();
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label(RichText::new("Looking for the fonts of this computer…").color(p.dim));
+        });
+        return;
+    };
+    let shown: Vec<&crate::fonts::Family> = families.iter().filter(|f| !(code && only) || f.mono).collect();
+    let mut items = vec![(bundled.to_string(), "")];
+    items.extend(
+        shown
+            .iter()
+            .map(|f| (f.name.clone(), if f.own { "fonts folder" } else { "" })),
+    );
+    let chosen = if code {
+        &mut ide.settings.editor_font
+    } else {
+        &mut ide.settings.ui_font
+    };
+    let now = if chosen.is_empty() {
+        bundled.to_string()
+    } else {
+        chosen.clone()
+    };
+    let id = Id::unique(("font choice", code));
+    if let Some(i) = widgets::dropdown_find(ui, id, &now, &items, 360.0) {
+        *chosen = if i == 0 { String::new() } else { items[i].0.clone() };
+    }
+    if code && check(ui, &mut only, "Only code fonts, whose letters are all as wide").changed() {
+        ui.data_mut(|d| d.insert_temp(only_id, only));
+    }
+}
+
+/// Where fonts go to be used without installing them.
+fn fonts_folder(ui: &mut Ui, ide: &mut Ide) {
+    let p = theme::p();
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 18.0;
+        let dir = crate::fonts::fonts_dir(&ide.env.config);
+        if widgets::link(ui, "Open the fonts folder").clicked() {
+            let opened = std::fs::create_dir_all(&dir)
+                .map_err(|e| e.to_string())
+                .and_then(|()| daedalus_platform::process::open_with_system(&dir));
+            if let Err(e) = opened {
+                ide.note(Tone::Error, "The fonts folder was not opened", &e);
+            }
+        }
+        if widgets::link(ui, "Look for fonts again").clicked() {
+            ide.looks.families = None;
+            ide.find_fonts();
+        }
+    });
+    ui.label(
+        RichText::new("Font files (.ttf, .otf) in the fonts folder are used without installing them.")
+            .color(p.faint)
+            .font(theme::ui(12.0)),
+    );
 }
 
 fn on_save(ui: &mut Ui, ide: &mut Ide) {

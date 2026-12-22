@@ -305,7 +305,9 @@ impl Ide {
             .looks
             .make(&s.theme, &s.scheme, &s.accent, &s.code_colors, system_dark);
         theme::set(&self.ctx, t);
+        theme::set_ui_size(&self.ctx, self.settings.ui_font_size);
         self.ctx.set_zoom_factor(self.settings.zoom);
+        self.apply_fonts();
         if problems != self.looks.told {
             self.looks.told = problems.clone();
             if !problems.is_empty() {
@@ -316,6 +318,47 @@ impl Ide {
                 );
             }
         }
+    }
+
+    /// Puts the chosen fonts in use, once the fonts of the computer are known. A font
+    /// that cannot be read is told once, and the bundled one is used.
+    pub fn apply_fonts(&mut self) {
+        let want = (self.settings.editor_font.clone(), self.settings.ui_font.clone());
+        if want == self.looks.fonts_now {
+            return;
+        }
+        let Some(families) = self.looks.families.clone() else {
+            self.find_fonts();
+            return;
+        };
+        let (chosen, problems) = crate::fonts::choose(&families, &want.0, &want.1);
+        theme::set_fonts(&self.ctx, &chosen);
+        self.looks.fonts_now = want;
+        if problems != self.looks.fonts_told {
+            self.looks.fonts_told = problems.clone();
+            if !problems.is_empty() {
+                self.note(Tone::Warning, "The bundled font is used", &problems.join("\n"));
+            }
+        }
+    }
+
+    /// Looks for the fonts of the computer and of the fonts folder, away from the window.
+    pub fn find_fonts(&mut self) {
+        if self.looks.looking {
+            return;
+        }
+        self.looks.looking = true;
+        let config = self.env.config.clone();
+        self.jobs.run(
+            move || crate::fonts::scan(&config),
+            |ide, families| {
+                ide.looks.looking = false;
+                ide.looks.families = Some(Arc::new(families));
+                // Read again: a font may have changed, though its name did not.
+                ide.looks.fonts_now = (String::new(), String::new());
+                ide.apply_fonts();
+            },
+        );
     }
 
     pub fn save_settings(&mut self) {

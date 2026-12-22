@@ -713,8 +713,10 @@ dependencies = [
  "daedalus-platform",
  "eframe",
  "egui",
+ "fontique",
  "resvg",
  "serde_json",
+ "skrifa",
 ]
 
 [[package]]

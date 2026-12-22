@@ -36,6 +36,13 @@ pub struct Looks {
     pub themes: Vec<Choice>,
     /// What was last told about mistakes in the themes, so it is told once.
     pub told: Vec<String>,
+    /// Every font family, once they have been looked for.
+    pub families: Option<std::sync::Arc<Vec<crate::fonts::Family>>>,
+    /// The fonts looked for now.
+    pub looking: bool,
+    /// The editor's and the interface's font in use, as chosen.
+    pub fonts_now: (String, String),
+    pub fonts_told: Vec<String>,
 }
 
 /// "system" as Dark or Light.

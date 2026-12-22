@@ -10,6 +10,8 @@ description = "The windows of the Daedalus Platform: editor, tool windows, dialo
 daedalus-platform.workspace = true
 eframe.workspace = true
 egui.workspace = true
+fontique.workspace = true
+skrifa.workspace = true
 resvg.workspace = true
 serde_json.workspace = true
 

@@ -25,6 +25,7 @@ const MAX_LINE: usize = 6000;
 struct Metrics {
     row: f32,
     size: f32,
+    ligatures: bool,
     /// Where the text begins, from the left edge.
     gutter: f32,
     text: Rect,
@@ -97,6 +98,7 @@ fn text_area(ui: &mut Ui, ed: &mut Editor, ide: &mut Ide, body: Rect) {
     let m = Metrics {
         row: (size * ide.settings.line_height).round(),
         size,
+        ligatures: ide.settings.ligatures,
         gutter,
         text: Rect::from_min_max(pos2(body.left() + gutter, body.top() + 6.0), body.max),
     };
@@ -615,7 +617,12 @@ fn line(ui: &Ui, ed: &Editor, l: usize, y: f32, m: &Metrics) -> Line {
             .map_or(Token::Text, |t| t.1);
         let piece = &text[c..end];
         col += piece.chars().count();
-        job.append(piece, 0.0, format(t, unused.iter().any(|u| u.contains(&c))));
+        theme::append_code(
+            &mut job,
+            piece,
+            format(t, unused.iter().any(|u| u.contains(&c))),
+            m.ligatures,
+        );
     }
     if job.text.is_empty() {
         job.append("", 0.0, format(Token::Text, false));

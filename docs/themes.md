@@ -70,6 +70,24 @@ areas), `popup` and `edge` (menus and dialogs), `text`, `dim`, `faint`, `accent`
 `constant`, `property`, `variable`, `parameter`, `tag`, `attribute`, `operator`,
 `punctuation`, `heading`, `link`, `strong`, `emphasis`.
 
+## Fonts
+
+**Settings › Editor › Font** picks the editor's font from the fonts installed on
+the computer and those in the **fonts folder** (`fonts/` in the IDE's settings
+folder; *Open the fonts folder* opens it). Font files there (`.ttf`, `.otf`,
+`.ttc`) are used without installing them. The list shows code fonts only (every
+letter as wide as the next) unless that box is cleared. *Ligatures* draws signs
+such as `=>` and `!=` as one, in fonts that have them; it is off by default.
+
+**Settings › Appearance › Font of menus and windows** picks the interface's font
+and its size (13 is normal). Medium, semibold and light text take the family's
+nearest weights.
+
+A font is checked before it is used. A font that is not on the computer, or a
+file that cannot be read, is told once in a notification, and the bundled font
+(JetBrains Mono for code, Inter for the interface) is used instead. The bundled
+fonts stay behind every chosen one, for the signs it lacks.
+
 ## Colour schemes
 
 **Settings › Editor › Color Scheme** gives the editor the colours of another theme
