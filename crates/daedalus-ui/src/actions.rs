@@ -84,7 +84,7 @@ pub fn all() -> Vec<Action> {
         .icon("refresh")
         .when(has_project),
         a("settings", "-Settings…", "File", "Ctrl+Alt+S", |i| {
-            i.dialogs.push(Box::new(dialogs::Settings::default()))
+            i.dialogs.push(Box::new(dialogs::Settings::page("")))
         })
         .icon("settings"),
         a("quit", "-Exit", "File", "", |i| i.quit = true),

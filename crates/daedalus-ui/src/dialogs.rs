@@ -1182,16 +1182,19 @@ impl Dialog for Search {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 for (t, name) in tabs {
                     let on = *t == self.tab;
-                    let g = ui.painter().layout_no_wrap(
-                        (*name).into(),
-                        theme::medium(13.0),
-                        if on { p.text } else { p.dim },
-                    );
-                    let (r, resp) = ui.allocate_exact_size(g.size() + vec2(20.0, 10.0), Sense::click());
-                    if on || resp.hovered() {
-                        ui.painter().rect_filled(r, 6.0, if on { p.selected } else { p.hover });
+                    // As in WebStorm: words, and a line in the product colour under the chosen one.
+                    let g = ui.painter().layout_no_wrap((*name).into(), theme::ui(13.0), p.text);
+                    let (r, resp) = ui.allocate_exact_size(g.size() + vec2(24.0, 18.0), Sense::click());
+                    let ink = if on || resp.hovered() { p.text } else { p.dim };
+                    ui.painter()
+                        .galley_with_override_text_color(r.center() - g.size() / 2.0, g, ink);
+                    if on {
+                        let line = Rect::from_min_max(
+                            pos2(r.left() + 6.0, r.bottom() - 2.0),
+                            pos2(r.right() - 6.0, r.bottom()),
+                        );
+                        ui.painter().rect_filled(line, 1.0, p.accent);
                     }
-                    ui.painter().galley(r.center() - g.size() / 2.0, g, p.text);
                     if resp.clicked() {
                         self.tab = *t;
                     }
@@ -1210,7 +1213,30 @@ impl Dialog for Search {
                 Tab::Files => "File name, or name:line",
                 _ => "Type to search",
             };
-            field(ui, id, &mut self.what, hint, width - 40.0);
+            ui.add_space(-6.0);
+            let top = ui.min_rect().left() - 20.0;
+            let edge = |ui: &mut Ui| {
+                let y = ui.cursor().top();
+                ui.painter().hline(
+                    top..=top + width,
+                    y,
+                    Stroke::new(1.0, if p.dark { p.editor } else { p.line }),
+                );
+            };
+            edge(ui);
+            ui.horizontal(|ui| {
+                let (q, _) = ui.allocate_exact_size(vec2(18.0, 34.0), Sense::hover());
+                icons::mono(ui.painter(), "search", q.center(), 16.0, p.dim);
+                egui::TextEdit::singleline(&mut self.what)
+                    .id(id)
+                    .font(theme::ui(14.0))
+                    .hint_text(RichText::new(hint).color(p.faint))
+                    .desired_width(width - 80.0)
+                    .frame(egui::Frame::NONE)
+                    .show(ui);
+            });
+            edge(ui);
+            ui.add_space(2.0);
             if !ui.memory(|m| m.has_focus(id)) {
                 ui.memory_mut(|m| m.request_focus(id));
             }
@@ -1263,11 +1289,11 @@ impl Dialog for Search {
                                     .to_string_lossy();
                                 text(
                                     ui.painter(),
-                                    right,
-                                    Align2::RIGHT_CENTER,
+                                    t.right_center() + vec2(8.0, 0.0),
+                                    Align2::LEFT_CENTER,
                                     &dir,
-                                    theme::ui(12.0),
-                                    p.dim,
+                                    theme::ui(13.0),
+                                    p.faint,
                                     right.x - t.right() - 20.0,
                                 );
                             }
@@ -1354,6 +1380,15 @@ impl Dialog for Search {
                         }
                     }
                 });
+            // As in WebStorm: where the chosen file is, under the list.
+            let chosen = match self.list.get(self.at) {
+                Some(Found::File(f, _)) => Some(f.clone()),
+                Some(Found::Place(_, l, ..)) => Some(l.path.clone()),
+                _ => None,
+            };
+            if let Some(f) = chosen.filter(|_| self.tab != Tab::Text) {
+                ui.label(RichText::new(ide.env.short(&f)).color(p.faint).size(12.0));
+            }
             if self.tab == Tab::Text && !self.list.is_empty() {
                 ui.horizontal(|ui| {
                     let n = self.list.len();
@@ -1415,12 +1450,28 @@ pub struct Settings {
     filter: String,
     /// The action that waits for a new shortcut.
     listening: Option<String>,
+    /// Words in the field over the pages: only the pages that have them are listed.
+    search: String,
+    first: bool,
+    /// The settings as they were when the dialog opened or Apply was pressed: Cancel goes back to them.
+    kept: Option<daedalus_platform::settings::Settings>,
 }
+
+/// What each page of its own is about, for the search over the pages.
+const PAGE_WORDS: [&str; 5] = [
+    "appearance colours colors theme dark light system size zoom window scale last project start",
+    "editor font size line height numbers indentation guides sticky lines function scrolling inlay hints \
+     types parameter names git blame author save reformat spaces trailing line break autosave focus",
+    "keymap shortcuts keys keyboard",
+    "terminal shell runs run login",
+    "plugins extensions made of",
+];
 
 impl Settings {
     pub fn page(name: &'static str) -> Self {
         Self {
             want: name,
+            first: true,
             ..Self::default()
         }
     }
@@ -1437,14 +1488,37 @@ impl Dialog for Settings {
             self.page = names.iter().position(|n| *n == self.want).unwrap_or(0);
             self.want = "";
         }
+        let kept = self.kept.get_or_insert_with(|| ide.settings.clone()).clone();
+        // The pages that have the words of the search; a shortcut's name finds Keymap.
+        let words = self.search.trim().to_lowercase();
+        let shown: Vec<usize> = (0..names.len())
+            .filter(|&i| {
+                words.is_empty()
+                    || names[i].to_lowercase().contains(&words)
+                    || PAGE_WORDS.get(i).is_some_and(|w| w.contains(&words))
+                    || (i == 2 && ide.actions.iter().any(|a| a.name.to_lowercase().contains(&words)))
+            })
+            .collect();
+        if !shown.is_empty() && !shown.contains(&self.page) {
+            self.page = shown[0];
+        }
+        let (mut ok, mut cancel) = (false, false);
         // Escape belongs to the shortcut that is being pressed.
         let width = (ui.ctx().content_rect().width() - 60.0).min(860.0);
         let keep = modal(ui, "settings", width, "Settings", |ui| {
+            let p = theme::p();
             ui.horizontal_top(|ui| {
                 ui.vertical(|ui| {
                     ui.set_width(180.0);
                     ui.spacing_mut().item_spacing.y = 1.0;
-                    for (i, n) in names.iter().enumerate() {
+                    let id = Id::unique("settings search");
+                    focus_once(ui, id, &mut self.first);
+                    field(ui, id, &mut self.search, "Search settings", 180.0);
+                    ui.add_space(6.0);
+                    if shown.is_empty() {
+                        ui.label(RichText::new("Nothing found").color(p.dim));
+                    }
+                    for (i, n) in names.iter().enumerate().filter(|(i, _)| shown.contains(i)) {
                         let (r, resp) = row(ui, 29.0, i == self.page, n);
                         ui.painter().text(
                             pos2(r.left() + 16.0, r.center().y),
@@ -1463,13 +1537,18 @@ impl Dialog for Settings {
                 ui.vertical(|ui| {
                     let w = width - 40.0 - 180.0 - 34.0;
                     ui.set_width(w);
+                    // The name of the page, as WebStorm shows it over the page.
+                    ui.label(
+                        RichText::new(names.get(self.page).copied().unwrap_or_default()).font(theme::semibold(14.0)),
+                    );
+                    ui.add_space(4.0);
                     ScrollArea::vertical()
                         .id_salt(self.page)
-                        .max_height(480.0)
-                        .min_scrolled_height(480.0)
+                        .max_height(450.0)
+                        .min_scrolled_height(450.0)
                         .auto_shrink(false)
                         .show(ui, |ui| {
-                            ui.set_min_height(470.0);
+                            ui.set_min_height(440.0);
                             ui.set_width(w - 14.0);
                             ui.spacing_mut().item_spacing.y = 7.0;
                             match self.page {
@@ -1487,12 +1566,26 @@ impl Dialog for Settings {
                         });
                 });
             });
+            // Changes show at once; Cancel puts back what was there, OK and Apply keep them.
+            buttons(ui, |ui| {
+                ok = button(ui, "OK", Look::Main).clicked();
+                ui.add_enabled_ui(ide.settings != kept, |ui| {
+                    if button(ui, "Apply", Look::Plain).clicked() {
+                        self.kept = Some(ide.settings.clone());
+                    }
+                });
+                cancel = button(ui, "Cancel", Look::Plain).clicked();
+            });
         });
+        // Closed without OK (Cancel, Escape, the cross): as it was.
+        if (cancel || !keep) && !ok {
+            ide.settings = kept;
+        }
         if ide.settings != before {
             ide.apply_look();
             ide.save_settings();
         }
-        keep
+        keep && !ok && !cancel
     }
 }
 
