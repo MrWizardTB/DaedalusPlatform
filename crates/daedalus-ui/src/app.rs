@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use daedalus_platform::env::Env;
+use daedalus_platform::plugins::Selection;
 use daedalus_platform::settings::{Memory, Settings};
 use egui::{Event, IconData, Key, Ui, ViewportCommand, vec2};
 
@@ -36,6 +37,8 @@ struct Running {
 struct Boot {
     product: Product,
     open: Option<PathBuf>,
+    /// The plugins chosen on the command line.
+    choice: Selection,
     started: Instant,
     /// The splash is shown; without it the steps all run in the first frame.
     splash: bool,
@@ -51,34 +54,60 @@ struct Boot {
 const SPLASH_AT_LEAST: Duration = Duration::from_millis(1100);
 
 /// Runs the IDE until its window closes.
-pub fn launch(product: Product) -> Result<(), String> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    match args.first().map(String::as_str) {
-        Some("--version" | "-V") => {
-            println!("{} {}", product.name, product.version);
-            return Ok(());
+pub fn launch(mut product: Product) -> Result<(), String> {
+    let all: Vec<String> = std::env::args().skip(1).collect();
+    // Options and the folder in any order; the plugin options hold for this run only.
+    let (choice, args) = Selection::parse(&all)?;
+    let has = |names: &[&str]| args.iter().any(|a| names.contains(&a.as_str()));
+    if has(&["--version", "-V"]) {
+        println!("{} {}", product.name, product.version);
+        return Ok(());
+    }
+    if has(&["--help", "-h"]) {
+        println!(
+            "{} {}\n\nUsage: {} [options] [folder or file]\n\n\
+             Options:\n  \
+             --plugins a,b          Run with only these plugins, this time\n  \
+             --disable-plugin a,b   Run without these plugins, this time\n  \
+             --list-plugins         List the plugins and whether they are on\n  \
+             --version              Print the version",
+            product.name,
+            product.version,
+            args_name()
+        );
+        return Ok(());
+    }
+    let config = Env::new(product.folder).config;
+    // The installed plugins join those of the program; one cannot take a built-in id.
+    for p in daedalus_platform::plugins::installed(&config).into_iter().flatten() {
+        if !product.plugins.iter().any(|b| b.id() == p.manifest.id) {
+            product
+                .plugins
+                .push(Box::new(crate::installed_plugin::InstalledPlugin::new(p)));
         }
-        Some("--help" | "-h") => {
-            println!(
-                "{} {}\n\nUsage: {} [folder or file]",
-                product.name,
-                product.version,
-                args_name()
-            );
-            return Ok(());
+    }
+    let known: Vec<&str> = product.plugins.iter().map(|p| p.id()).collect();
+    choice.check(&known)?;
+    if has(&["--list-plugins"]) {
+        let off = Settings::load(&config).disabled_plugins;
+        for p in &product.plugins {
+            let from = p
+                .version()
+                .map_or_else(|| "comes with the IDE".to_string(), |v| format!("{v}, installed"));
+            let state = if choice.runs(p.id(), &off) { "on" } else { "off" };
+            println!("{:<20} {:<24} {state:<4} {from}", p.id(), p.name());
         }
-        _ => {}
+        return Ok(());
     }
     let open = args
-        .first()
-        .filter(|a| !a.starts_with('-'))
+        .iter()
+        .find(|a| !a.starts_with('-'))
         .and_then(|a| PathBuf::from(a).canonicalize().ok());
     let icon = icons::rasterize(product.tile, (128, 128), false).map(|i| IconData {
         rgba: i.pixels().iter().flat_map(|c| c.to_srgba_unmultiplied()).collect(),
         width: 128,
         height: 128,
     });
-    let config = Env::new(product.folder).config;
     let settings = Settings::load(&config);
     let memory = Memory::load(&config);
     let mut viewport = egui::ViewportBuilder::default()
@@ -106,7 +135,7 @@ pub fn launch(product: Product) -> Result<(), String> {
     eframe::run_native(
         name,
         options,
-        Box::new(move |cc| Ok(Box::new(App::new(cc, product, open)))),
+        Box::new(move |cc| Ok(Box::new(App::new(cc, product, open, choice)))),
     )
     .map_err(|e| e.to_string())
 }
@@ -144,7 +173,7 @@ fn args_name() -> String {
 }
 
 impl App {
-    fn new(cc: &eframe::CreationContext<'_>, product: Product, open: Option<PathBuf>) -> Self {
+    fn new(cc: &eframe::CreationContext<'_>, product: Product, open: Option<PathBuf>, choice: Selection) -> Self {
         theme::install(&cc.egui_ctx, product.accent);
         // Shortcuts for the size are ours, so the setting remembers it.
         cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
@@ -153,6 +182,7 @@ impl App {
             boot: Some(Boot {
                 product,
                 open,
+                choice,
                 started: Instant::now(),
                 splash,
                 step: 0,
@@ -212,13 +242,14 @@ impl Boot {
     fn load_plugins(&mut self) {
         let env = Env::new(self.product.folder);
         let off = Settings::load(&env.config).disabled_plugins;
+        let choice = self.choice.clone();
         let mut x = Extensions {
             actions: actions::all(),
             windows: windows::all(),
             ..Extensions::default()
         };
         for p in &self.product.plugins {
-            let on = !off.iter().any(|o| o == p.id());
+            let on = choice.runs(p.id(), &off);
             self.plugins.push(crate::plugins::PluginInfo::read(p.as_ref(), on));
             if on {
                 p.register(&mut x);
@@ -253,7 +284,7 @@ impl Boot {
             x.actions.push(a);
         }
         let product = &self.product;
-        let ide = Ide::new(
+        let mut ide = Ide::new(
             ctx.clone(),
             Env::new(product.folder),
             Setup {
@@ -273,6 +304,8 @@ impl Boot {
             },
         );
         self.windows = x.windows;
+        ide.plugin_choice = self.choice.clone();
+        ide.disabled_at_start = ide.settings.disabled_plugins.clone();
         self.ide = Some(ide);
     }
 

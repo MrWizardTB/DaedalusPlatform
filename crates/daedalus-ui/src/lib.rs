@@ -19,6 +19,7 @@ pub mod ext;
 pub mod fonts;
 pub mod icons;
 pub mod ide;
+mod installed_plugin;
 pub mod keys;
 pub mod looks;
 pub mod markdown;

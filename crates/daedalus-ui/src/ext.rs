@@ -15,6 +15,18 @@ pub trait Plugin {
     fn name(&self) -> &'static str;
     fn description(&self) -> &'static str;
     fn register(&self, to: &mut Extensions);
+    /// Its own version; `None` for a plugin that is part of the program, which has
+    /// the program's.
+    fn version(&self) -> Option<&str> {
+        None
+    }
+    fn author(&self) -> &str {
+        ""
+    }
+    /// Where an installed plugin is; `None` for one that is part of the program.
+    fn folder(&self) -> Option<&Path> {
+        None
+    }
 }
 
 #[derive(Default)]

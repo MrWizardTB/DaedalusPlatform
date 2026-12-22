@@ -156,6 +156,14 @@ pub struct Ide {
     pub looks: crate::looks::Looks,
     /// Every plugin, and what it adds.
     pub plugins: Vec<crate::plugins::PluginInfo>,
+    /// The plugins chosen on the command line, for this run only.
+    pub plugin_choice: daedalus_platform::plugins::Selection,
+    /// The plugins turned off in the settings when the IDE started.
+    pub disabled_at_start: Vec<String>,
+    /// Plugins installed since the IDE started (name and version), and those
+    /// uninstalled (id): they come and go at the next start.
+    pub plugins_added: Vec<(String, String)>,
+    pub plugins_removed: Vec<String>,
     pub jobs: Jobs<Ide>,
 
     pub project: Option<Project>,
@@ -261,6 +269,10 @@ impl Ide {
             settings_pages: s.settings_pages,
             looks,
             plugins: s.plugins,
+            plugin_choice: daedalus_platform::plugins::Selection::default(),
+            disabled_at_start: Vec::new(),
+            plugins_added: Vec::new(),
+            plugins_removed: Vec::new(),
             jobs: Jobs::new(move || wake.request_repaint()),
             project: None,
             trusted: false,

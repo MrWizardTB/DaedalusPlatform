@@ -40,6 +40,27 @@ pub fn command(env: &Env, launch: &Launch, dir: &Path) -> Command {
     c
 }
 
+/// A system tool run to the end with the computer's own PATH, as for unpacking an
+/// archive: its output, or why it failed.
+pub fn tool(program: &str, args: &[&std::ffi::OsStr]) -> Result<String, String> {
+    let out = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                format!("\"{program}\" is not installed.")
+            } else {
+                format!("{program}: {e}")
+            }
+        })?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    } else {
+        Err(format!("{program}: {}", String::from_utf8_lossy(&out.stderr).trim()))
+    }
+}
+
 /// Runs to the end, or stops it after `limit`. The error is what it printed.
 pub fn output(env: &Env, launch: &Launch, dir: &Path, limit: Duration) -> Result<String, String> {
     output_of(env, launch, dir, None, limit)

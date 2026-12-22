@@ -10,6 +10,7 @@ pub mod git;
 pub mod history;
 pub mod jobs;
 pub mod lsp;
+pub mod plugins;
 pub mod process;
 pub mod project;
 pub mod search;

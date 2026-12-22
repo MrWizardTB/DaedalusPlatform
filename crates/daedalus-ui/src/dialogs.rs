@@ -502,6 +502,8 @@ pub struct Folder {
     first: bool,
     /// Files with this ending are listed and chosen instead of a folder.
     files: Option<&'static str>,
+    /// Files with these endings are listed and chosen as well as folders.
+    also: &'static [&'static str],
     then: Answer,
 }
 
@@ -521,6 +523,7 @@ impl Folder {
             chosen: None,
             first: true,
             files: None,
+            also: &[],
             then: Box::new(then),
         };
         f.go(from);
@@ -541,18 +544,37 @@ impl Folder {
         f
     }
 
+    /// The same, for a folder or a file whose name ends with one of `endings`.
+    pub fn folder_or_file(
+        title: &'static str,
+        button: &'static str,
+        from: &Path,
+        endings: &'static [&'static str],
+        then: impl Fn(&mut Ide, &str) + 'static,
+    ) -> Self {
+        let mut f = Self::new(title, button, from, then);
+        f.also = endings;
+        f.go(from);
+        f
+    }
+
+    fn ends_well(&self, name: &str) -> bool {
+        let name = name.to_lowercase();
+        self.files.is_some_and(|end| name.ends_with(end)) || self.also.iter().any(|end| name.ends_with(end))
+    }
+
     fn listed(&self, dir: &Path) -> Vec<project::Entry> {
         project::list(dir)
             .into_iter()
             .filter(|e| !e.name.starts_with('.'))
-            .filter(|e| e.dir || self.files.is_some_and(|end| e.name.ends_with(end)))
+            .filter(|e| e.dir || self.ends_well(&e.name))
             .collect()
     }
 
     fn fits(&self, path: &Path) -> bool {
         match self.files {
-            None => path.is_dir(),
-            Some(end) => path.is_file() && path.to_string_lossy().ends_with(end),
+            None => path.is_dir() || (path.is_file() && self.ends_well(&path.to_string_lossy())),
+            Some(_) => path.is_file() && self.ends_well(&path.to_string_lossy()),
         }
     }
 
