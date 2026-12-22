@@ -167,7 +167,7 @@ pub struct Ide {
     pub edit_seen: Option<(u64, u64)>,
     /// Symbols of the whole project for Search Everywhere: the query, what the
     /// servers answered so far, and a count that grows with each answer.
-    pub live_symbols: (String, Vec<(String, lsp::Location)>, u64),
+    pub live_symbols: (String, Vec<(String, lsp::Location, u64)>, u64),
     pub commit_message: String,
     /// A commit just ended, well or not.
     pub committed: bool,

@@ -1119,8 +1119,13 @@ pub fn live_symbols(ide: &mut Ide, query: &str) -> bool {
                 && s.can["workspaceSymbolProvider"] != false
         })
         .collect();
-    if ide.live_symbols.0 == query && ide.live_symbols.2 > 0 {
-        return !ready.is_empty();
+    if ready.is_empty() {
+        // Nothing is kept, so the same words are asked again once a server is ready.
+        ide.live_symbols.0.clear();
+        return false;
+    }
+    if ide.live_symbols.0 == query {
+        return true;
     }
     ide.live_symbols = (query.to_string(), Vec::new(), ide.live_symbols.2 + 1);
     for i in &ready {
@@ -1128,7 +1133,21 @@ pub fn live_symbols(ide: &mut Ide, query: &str) -> bool {
         ide.code
             .ask_server(*i, "workspace/symbol", json!({"query": query}), why);
     }
-    !ready.is_empty()
+    true
+}
+
+/// The icon for an LSP symbol kind.
+pub fn symbol_icon(kind: u64) -> &'static str {
+    match kind {
+        5 | 23 => "class",
+        6 | 9 => "method",
+        10 => "enum",
+        11 => "interface",
+        12 => "function",
+        13 | 14 => "variable",
+        26 => "type",
+        _ => "field",
+    }
 }
 
 /// Functions, classes and types of the whole project.

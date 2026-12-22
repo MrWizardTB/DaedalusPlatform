@@ -894,7 +894,7 @@ enum Found {
     /// Position, name, icon, and marked letters.
     Symbol(usize, String, &'static str, Vec<usize>),
     /// A symbol in some file of the project: its name, where, and marked letters.
-    Place(String, daedalus_platform::lsp::Location, Vec<usize>),
+    Place(String, daedalus_platform::lsp::Location, &'static str, Vec<usize>),
     Hit(Hit),
 }
 
@@ -997,15 +997,19 @@ impl Search {
             return Vec::new();
         }
         let mut seen = std::collections::HashSet::new();
+        let here = ide.active_path();
         let mut out: Vec<_> = ide
             .live_symbols
             .1
             .iter()
-            .filter(|(name, l)| seen.insert((name.clone(), l.path.clone(), l.range.start.line)))
-            .filter_map(|(name, l)| {
+            // In All, the file in the editor is already listed by its own symbols.
+            .filter(|(_, l, _)| self.tab != Tab::All || Some(&l.path) != here.as_ref())
+            .filter(|(name, l, _)| seen.insert((name.clone(), l.path.clone(), l.range.start.line)))
+            .filter_map(|(name, l, kind)| {
                 let plain = name.split("  in ").next().unwrap_or(name);
                 let (score, marks) = fuzzy(what, plain)?;
-                Some((score + 10, Found::Place(name.clone(), l.clone(), marks)))
+                let icon = crate::code::symbol_icon(*kind);
+                Some((score + 10, Found::Place(name.clone(), l.clone(), icon, marks)))
             })
             .collect();
         out.sort_by_key(|o| std::cmp::Reverse(o.0));
@@ -1023,8 +1027,15 @@ impl Search {
         if self.made.as_ref() == Some(&key) {
             return;
         }
+        // New answers of the servers keep the selection; new words or another tab start at the top.
+        let same_words = self
+            .made
+            .as_ref()
+            .is_some_and(|m| m.0 == key.0 && m.1 == key.1 && m.2 == key.2);
         self.made = Some(key);
-        self.at = 0;
+        if !same_words {
+            self.at = 0;
+        }
         let some = !self.what.trim().is_empty();
         let mut list = match self.tab {
             Tab::Text => {
@@ -1110,7 +1121,7 @@ impl Search {
                     e.go_to(*at);
                 }
             }
-            Some(Found::Place(_, l, _)) => {
+            Some(Found::Place(_, l, ..)) => {
                 ide.push_place();
                 ide.open_location(l);
             }
@@ -1296,8 +1307,8 @@ impl Dialog for Search {
                                 icons::color(ui.painter(), icon, c, 16.0, p.dim);
                                 crate::widgets::marked_text(ui.painter(), x, name, marks, &font, r.width() - 60.0);
                             }
-                            Found::Place(name, l, marks) => {
-                                icons::color(ui.painter(), "class", c, 16.0, p.dim);
+                            Found::Place(name, l, icon, marks) => {
+                                icons::color(ui.painter(), icon, c, 16.0, p.dim);
                                 let (plain, owner) = name.split_once("  in ").unwrap_or((name, ""));
                                 let t =
                                     crate::widgets::marked_text(ui.painter(), x, plain, marks, &font, r.width() * 0.5);

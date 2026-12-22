@@ -50,7 +50,13 @@ fn a(id: &str, name: &str, menu: &'static str, keys: &'static str, run: impl Fn(
 }
 
 pub fn all() -> Vec<Action> {
-    let search = |tab: Tab| move |i: &mut Ide| i.dialogs.push(Box::new(Search::new(tab, i)));
+    let search = |tab: Tab| {
+        move |i: &mut Ide| {
+            // Symbols are asked anew each time: the code may have changed since.
+            i.live_symbols.0.clear();
+            i.dialogs.push(Box::new(Search::new(tab, i)));
+        }
+    };
     let mut out = vec![
         // File
         a("new-project", "New Project…", "File", "", |i| {

@@ -460,6 +460,24 @@ fn git_menu(ui: &mut Ui, ide: &mut Ide) {
         }
     }
     let Some(g) = ide.git.clone() else { return };
+    // Enter in the field switches to the first branch that fits.
+    let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    if entered && !query.trim().is_empty() {
+        let first = [false, true]
+            .into_iter()
+            .flat_map(|remote| g.branches.iter().filter(move |b| b.1 == remote))
+            .find(|b| b.0 != g.branch && fits(&b.0));
+        if let Some((name, remote)) = first {
+            let to = if *remote {
+                name.split_once('/').map_or(name.as_str(), |x| x.1)
+            } else {
+                name
+            };
+            ide.git_run(&["switch", to], &format!("Now on {to}"));
+            ui.close();
+            return;
+        }
+    }
     egui::ScrollArea::vertical()
         .max_height(360.0)
         .min_scrolled_height(360.0)
@@ -1052,12 +1070,40 @@ fn status_bar(ui: &mut Ui, ide: &mut Ide, bar: Rect) {
     }
     let end = x;
     let Some(project) = &ide.project else { return };
-    let mut parts = vec![project.name.clone()];
+    // As in WebStorm's new interface: the path of the file, then the code around the caret.
+    let mut parts: Vec<(String, Option<usize>)> = vec![(project.name.clone(), None)];
     if let Some(f) = &path {
-        parts.extend(project.relative(f).iter().map(|s| s.to_string_lossy().into_owned()));
+        parts.extend(
+            project
+                .relative(f)
+                .iter()
+                .map(|s| (s.to_string_lossy().into_owned(), None)),
+        );
+    }
+    if let Some(e) = ide.editor() {
+        let head = e.carets.primary().head;
+        parts.extend(
+            e.outline
+                .iter()
+                .filter(|i| i.range.contains(&head) || i.range.end == head)
+                .map(|i| {
+                    let call = matches!(
+                        i.kind,
+                        daedalus_platform::syntax::ItemKind::Function | daedalus_platform::syntax::ItemKind::Method
+                    );
+                    let name: String = i.name.chars().take(48).collect();
+                    let name = if call && !name.contains('(') {
+                        format!("{name}()")
+                    } else {
+                        name
+                    };
+                    (name, Some(i.at))
+                }),
+        );
     }
     let mut at = bar.left() + 11.0;
-    for (i, s) in parts.iter().enumerate() {
+    let mut go = None;
+    for (i, (s, place)) in parts.iter().enumerate() {
         if i > 0 {
             icons::mono(ui.painter(), "chevron-right", pos2(at + 6.0, y), 11.0, p.faint);
             at += 13.0;
@@ -1065,7 +1111,7 @@ fn status_bar(ui: &mut Ui, ide: &mut Ide, bar: Rect) {
         if at > end - 60.0 {
             break;
         }
-        at = widgets::text(
+        let r = widgets::text(
             ui.painter(),
             pos2(at, y),
             Align2::LEFT_CENTER,
@@ -1073,9 +1119,24 @@ fn status_bar(ui: &mut Ui, ide: &mut Ide, bar: Rect) {
             font.clone(),
             p.dim,
             end - at,
-        )
-        .right()
-            + 1.0;
+        );
+        if let Some(to) = place {
+            let resp = ui.interact(r.expand(3.0), ui.scope_id().with(("crumb", i)), Sense::click());
+            if resp.hovered() {
+                ui.painter().hline(r.x_range(), r.bottom(), Stroke::new(1.0, p.dim));
+            }
+            if resp.on_hover_text("Go there").clicked() {
+                go = Some(*to);
+            }
+        }
+        at = r.right() + 1.0;
+    }
+    if let Some(to) = go {
+        ide.push_place();
+        if let Some(e) = ide.editor_mut() {
+            e.go_to(to);
+        }
+        ide.focus_editor = true;
     }
 }
 

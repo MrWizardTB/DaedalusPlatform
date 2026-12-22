@@ -18,7 +18,6 @@ use super::Editor;
 use crate::ide::Ide;
 use crate::{code, icons, markdown, theme, widgets};
 
-const CRUMBS: f32 = 26.0;
 const FIND: f32 = 38.0;
 /// Longer lines are cut on screen, not in the file.
 const MAX_LINE: usize = 6000;
@@ -77,17 +76,7 @@ pub fn show(ui: &mut Ui, ed: &mut Editor, ide: &mut Ide, rect: Rect) {
         body.min.y = bar.bottom();
         find_bar(ui, ed, ide, bar);
     }
-    // The strip of breadcrumbs is there only when the caret is inside something to show.
-    let head = ed.carets.primary().head;
-    let inside = ed
-        .outline
-        .iter()
-        .any(|i| i.range.contains(&head) || i.range.end == head);
-    if inside && !ide.zen {
-        let crumbs = Rect::from_min_max(pos2(rect.left(), rect.bottom() - CRUMBS), rect.max);
-        body.max.y = crumbs.top();
-        breadcrumbs(ui, ed, crumbs);
-    }
+    // The code around the caret is shown in the status bar, after the path of the file.
     widgets::area(ui, "text", body, |ui| text_area(ui, ed, ide, body));
 }
 
@@ -1441,63 +1430,6 @@ fn menu(r: &Response, ed: &mut Editor, ide: &mut Ide) {
             ui.close();
         }
     });
-}
-
-fn breadcrumbs(ui: &mut Ui, ed: &mut Editor, rect: Rect) {
-    let p = theme::p();
-    ui.painter().hline(
-        rect.x_range(),
-        rect.top() + 0.5,
-        Stroke::new(1.0, if p.dark { p.panel } else { p.line }),
-    );
-    let head = ed.carets.primary().head;
-    let mut x = rect.left() + 13.0;
-    let y = rect.center().y;
-    // Only the code around the caret: the file's own path is in the status bar.
-    let mut parts: Vec<(String, usize)> = Vec::new();
-    parts.extend(
-        ed.outline
-            .iter()
-            .filter(|i| i.range.contains(&head) || i.range.end == head)
-            .map(|i| {
-                let call = matches!(
-                    i.kind,
-                    daedalus_platform::syntax::ItemKind::Function | daedalus_platform::syntax::ItemKind::Method
-                );
-                (
-                    if call && !i.name.contains('(') {
-                        format!("{}()", i.name)
-                    } else {
-                        i.name.clone()
-                    },
-                    i.at,
-                )
-            }),
-    );
-    let mut to = None;
-    for (n, (name, at)) in parts.iter().enumerate() {
-        if n > 0 {
-            icons::mono(ui.painter(), "chevron-right", pos2(x + 6.0, y), 12.0, p.faint);
-            x += 14.0;
-        }
-        let g = ui
-            .painter()
-            .layout_no_wrap(name.chars().take(48).collect(), theme::ui(12.0), p.dim);
-        let q = Rect::from_min_size(pos2(x, y - g.size().y / 2.0), g.size());
-        if q.right() > rect.right() - 20.0 {
-            break;
-        }
-        let r = ui.interact(q.expand(3.0), ui.scope_id().with(("crumb", n)), Sense::click());
-        ui.painter()
-            .galley_with_override_text_color(q.min, g, if r.hovered() { p.text } else { p.dim });
-        if r.clicked() {
-            to = Some(*at);
-        }
-        x = q.right() + 2.0;
-    }
-    if let Some(at) = to {
-        ed.go_to(at);
-    }
 }
 
 fn find_bar(ui: &mut Ui, ed: &mut Editor, ide: &mut Ide, bar: Rect) {

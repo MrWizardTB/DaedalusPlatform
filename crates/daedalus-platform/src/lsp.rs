@@ -727,15 +727,17 @@ pub fn colors(v: &Value) -> Vec<ColorAt> {
 }
 
 /// Names in the whole project, with the text to show for each.
-pub fn symbols(v: &Value) -> Vec<(String, Location)> {
+/// Workspace symbols: name (with its container), place, and the LSP kind number.
+pub fn symbols(v: &Value) -> Vec<(String, Location, u64)> {
     let list = v.as_array().map(Vec::as_slice).unwrap_or_default();
     list.iter()
         .filter_map(|s| {
             let l = locations(&s["location"]).pop()?;
             let name = s["name"].as_str()?;
+            let kind = s["kind"].as_u64().unwrap_or(0);
             Some(match s["containerName"].as_str().filter(|c| !c.is_empty()) {
-                Some(c) => (format!("{name}  in {c}"), l),
-                None => (name.to_string(), l),
+                Some(c) => (format!("{name}  in {c}"), l, kind),
+                None => (name.to_string(), l, kind),
             })
         })
         .collect()

@@ -153,28 +153,63 @@ pub struct DoubleShift {
 
 impl DoubleShift {
     pub fn see(&mut self, events: &[Event], now: Modifiers, time: f64) -> bool {
-        let other = events.iter().any(|e| {
-            // The Shift key itself is a key press too.
-            matches!(e, Event::Key { key, pressed: true, .. } if !matches!(key, Key::ShiftLeft | Key::ShiftRight))
+        let is_shift = |k: &Key| matches!(k, Key::ShiftLeft | Key::ShiftRight);
+        let other_event = |e: &Event| {
+            matches!(e, Event::Key { key, pressed: true, .. } if !is_shift(key))
                 || matches!(
                     e,
                     Event::Text(_) | Event::PointerButton { .. } | Event::Copy | Event::Cut | Event::Paste(_)
                 )
-        }) || now.ctrl
-            || now.alt
-            || now.command;
+        };
+        let mut hit = false;
+        // The Shift key's own presses, in order: two taps in one slow frame still count.
+        if events
+            .iter()
+            .any(|e| matches!(e, Event::Key { key, .. } if is_shift(key)))
+        {
+            for e in events {
+                match e {
+                    Event::Key {
+                        key,
+                        pressed,
+                        modifiers,
+                        ..
+                    } if is_shift(key) => {
+                        if *pressed && !self.down {
+                            self.clean = !(modifiers.ctrl || modifiers.alt || modifiers.command);
+                        } else if !*pressed && self.down && self.clean {
+                            hit |= self.release(time);
+                        }
+                        self.down = *pressed;
+                    }
+                    e if other_event(e) => {
+                        self.clean = false;
+                        self.last = None;
+                    }
+                    _ => {}
+                }
+            }
+            return hit;
+        }
+        // Without such events: what is held at the end of the frame.
+        let other = events.iter().any(other_event) || now.ctrl || now.alt || now.command;
         if other {
             self.clean = false;
             self.last = None;
         }
-        let mut hit = false;
         if now.shift && !self.down {
             self.clean = !other;
         } else if !now.shift && self.down && self.clean {
-            hit = self.last.is_some_and(|t| time - t < 0.45);
-            self.last = if hit { None } else { Some(time) };
+            hit = self.release(time);
         }
         self.down = now.shift;
+        hit
+    }
+
+    /// Shift let go: the second time within a short while is a double press.
+    fn release(&mut self, time: f64) -> bool {
+        let hit = self.last.is_some_and(|t| time - t < 0.45);
+        self.last = if hit { None } else { Some(time) };
         hit
     }
 }
@@ -182,6 +217,35 @@ impl DoubleShift {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn two_shift_taps_are_seen_even_in_one_frame() {
+        let k = |pressed| Event::Key {
+            key: Key::ShiftLeft,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::SHIFT,
+        };
+        let none = Modifiers::NONE;
+        // All four in one frame.
+        let mut d = DoubleShift::default();
+        assert!(d.see(&[k(true), k(false), k(true), k(false)], none, 1.0));
+        // One tap per frame.
+        let mut d = DoubleShift::default();
+        assert!(!d.see(&[k(true), k(false)], none, 1.0));
+        assert!(d.see(&[k(true), k(false)], none, 1.2));
+        // Too slow, or with a letter between: no.
+        let mut d = DoubleShift::default();
+        assert!(!d.see(&[k(true), k(false)], none, 1.0));
+        assert!(!d.see(&[k(true), k(false)], none, 2.0));
+        let mut d = DoubleShift::default();
+        assert!(!d.see(
+            &[k(true), k(false), Event::Text("a".into()), k(true), k(false)],
+            none,
+            1.0
+        ));
+    }
 
     #[test]
     fn shortcuts_read_and_write() {
