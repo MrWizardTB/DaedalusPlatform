@@ -36,6 +36,9 @@ pub fn title_bar(ui: &mut Ui, ide: &Ide, bar: Rect) -> Rect {
     let drag = ui.interact(rest, Id::unique("move the window"), Sense::click_and_drag());
     if drag.double_clicked() {
         ui.send_viewport_cmd(ViewportCommand::Maximized(!maximized(ui)));
+    } else if drag.drag_started() && maximized(ui) && !asks_window_manager() {
+        // As WebStorm: the window comes back to its size, under the pointer.
+        restore_under_pointer(ui, ide);
     } else if drag.drag_started() {
         if asks_window_manager() {
             ui.send_viewport_cmd(ViewportCommand::StartDrag);
@@ -180,6 +183,27 @@ struct Grab {
     window: Rect,
 }
 
+fn restore_under_pointer(ui: &Ui, ide: &Ide) {
+    let zoom = ui.ctx().zoom_factor();
+    let size = vec2(1440.0, 900.0);
+    let size = ide.memory.window.map_or(size, egui::Vec2::from) / zoom;
+    let Some((screen, q)) = ui.input(|i| Some((i.viewport().outer_rect?, i.pointer.interact_pos()?))) else {
+        return;
+    };
+    let part = (q.x / screen.width()).clamp(0.0, 1.0);
+    let at = screen.min + q.to_vec2();
+    let window = Rect::from_min_size(pos2(at.x - size.x * part, at.y - q.y), size);
+    ui.send_viewport_cmd(ViewportCommand::Maximized(false));
+    ui.send_viewport_cmd(ViewportCommand::InnerSize(size));
+    ui.send_viewport_cmd(ViewportCommand::OuterPosition(window.min));
+    let g = Grab {
+        way: None,
+        from: at,
+        window,
+    };
+    ui.ctx().data_mut(|d| d.insert_temp(grab_id(), g));
+}
+
 fn grab_id() -> Id {
     Id::unique("window grab")
 }
@@ -228,7 +252,7 @@ pub fn follow(ui: &Ui) {
     let Some(now) = now.filter(|_| moved) else { return };
     let d = now - g.from;
     let w = g.window;
-    let small = vec2(760.0, 480.0);
+    let small = vec2(760.0, 480.0) / ui.ctx().zoom_factor();
     match g.way {
         None => ui.send_viewport_cmd(ViewportCommand::OuterPosition(w.min + d)),
         Some(way) => {

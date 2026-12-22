@@ -276,6 +276,10 @@ impl Boot {
     }
 
     fn draw(&self, ui: &Ui) {
+        // The splash is drawn at its own size; the IDE's zoom comes with its window.
+        if ui.ctx().zoom_factor() != 1.0 {
+            ui.ctx().set_zoom_factor(1.0);
+        }
         let p = &self.product;
         // Never ahead of the steps that really ran, nor of the clock: the start takes a
         // fifth of a second, and the bar would only flash.
@@ -298,11 +302,13 @@ impl Boot {
 /// From the splash's small window to the IDE's: its size, its place in the middle of
 /// the screen, and its title bar.
 fn grow(ui: &Ui, ide: &Ide) {
-    let size = ide.memory.window.unwrap_or(WINDOW);
-    ui.send_viewport_cmd(ViewportCommand::MinInnerSize(SMALLEST.into()));
-    ui.send_viewport_cmd(ViewportCommand::InnerSize(size.into()));
+    // Sizes are kept in pixels of the screen; commands are in points of now.
+    let zoom = ui.ctx().zoom_factor();
+    let size = egui::Vec2::from(ide.memory.window.unwrap_or(WINDOW)) / zoom;
+    ui.send_viewport_cmd(ViewportCommand::MinInnerSize(egui::Vec2::from(SMALLEST) / zoom));
+    ui.send_viewport_cmd(ViewportCommand::InnerSize(size));
     if let Some(m) = ui.input(|i| i.viewport().monitor_size) {
-        let at = ((m - egui::Vec2::from(size)) / 2.0).max(egui::Vec2::ZERO);
+        let at = ((m - size) / 2.0).max(egui::Vec2::ZERO);
         ui.send_viewport_cmd(ViewportCommand::OuterPosition(at.to_pos2()));
     }
     if ide.memory.maximized {
@@ -373,6 +379,13 @@ impl Running {
             self.decorated = self.ide.settings.system_title_bar;
             ui.send_viewport_cmd(ViewportCommand::Decorations(self.decorated));
         }
+        // The window's size for the next start, and to come back to from maximized.
+        let (size, full) = ui.input(|i| (i.viewport().inner_rect, i.viewport().maximized.unwrap_or(false)));
+        self.ide.memory.maximized = full;
+        if let Some(r) = size.filter(|_| !full) {
+            let zoom = ui.ctx().zoom_factor();
+            self.ide.memory.window = Some([(r.width() * zoom).round(), (r.height() * zoom).round()]);
+        }
         chrome::edges(ui, &self.ide);
         self.ide.tick();
         self.keys(ui);
@@ -431,12 +444,6 @@ impl Running {
                 ide.quit = false;
                 ui.send_viewport_cmd(ViewportCommand::CancelClose);
             } else {
-                // The window's size for the next start.
-                let (size, full) = ui.input(|i| (i.viewport().inner_rect, i.viewport().maximized));
-                ide.memory.maximized = full.unwrap_or(false);
-                if let Some(r) = size.filter(|_| !ide.memory.maximized) {
-                    ide.memory.window = Some([r.width().round(), r.height().round()]);
-                }
                 ide.remember();
                 // What a dialog still does (a clone) stops now, not with the process.
                 ide.dialogs.clear();
@@ -472,6 +479,7 @@ impl eframe::App for App {
             let Some(run) = ready else { return };
             if boot.splash {
                 grow(ui, &run.ide);
+                run.ide.apply_look();
             }
             self.boot = None;
             self.run = Some(run);

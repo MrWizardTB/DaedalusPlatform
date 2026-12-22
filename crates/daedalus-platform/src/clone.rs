@@ -203,7 +203,8 @@ fn explain(said: &str) -> String {
         });
     if has("could not read Username") || has("Authentication failed") || has("terminal prompts disabled") {
         "The server asks to sign in: the repository is private, or there is none at that address. \
-         For a private one, use its SSH address with a key, or https://<token>@host/owner/name.git"
+         For a private one, use its SSH address with a key, or let Git keep your sign-in \
+         (for GitHub: gh auth setup-git), then clone again."
             .into()
     } else if has("Host key verification failed") {
         "This computer has not met that server yet. Run `ssh -T git@<host>` once in a terminal and answer yes, then clone again."
