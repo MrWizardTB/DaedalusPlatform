@@ -26,6 +26,7 @@ pub mod markdown;
 mod picture;
 pub mod plugins;
 pub mod run;
+pub mod scale;
 mod setup;
 mod shell;
 mod splash;

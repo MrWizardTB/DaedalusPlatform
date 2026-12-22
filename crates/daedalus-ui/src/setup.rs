@@ -388,7 +388,7 @@ impl Setup {
         );
         // The size shows at once, so it can be judged on this page.
         if ide.settings.zoom != was {
-            ui.ctx().set_zoom_factor(ide.settings.zoom);
+            crate::scale::set_zoom(ui.ctx(), ide.settings.zoom);
         }
     }
 

@@ -186,6 +186,9 @@ struct Grab {
     /// Where the pointer was on the screen, and the window, when it began.
     from: Pos2,
     window: Rect,
+    /// The same place in pixels, as the X server tells it: then the window follows the
+    /// pointer itself, not its place in a window that is still moving.
+    screen_from: Option<Pos2>,
 }
 
 fn restore_under_pointer(ui: &Ui, ide: &Ide) {
@@ -205,6 +208,7 @@ fn restore_under_pointer(ui: &Ui, ide: &Ide) {
         way: None,
         from: at,
         window,
+        screen_from: crate::scale::pointer_on_screen(),
     };
     ui.ctx().data_mut(|d| d.insert_temp(grab_id(), g));
 }
@@ -220,6 +224,7 @@ fn grab(ui: &Ui, way: Option<ResizeDirection>) {
             way,
             from: window.min + q.to_vec2(),
             window,
+            screen_from: crate::scale::pointer_on_screen(),
         };
         ui.ctx().data_mut(|d| d.insert_temp(grab_id(), g));
     }
@@ -254,12 +259,31 @@ pub fn follow(ui: &Ui) {
         ui.ctx().data_mut(|d| d.remove::<Grab>(grab_id()));
         return;
     }
-    let Some(now) = now.filter(|_| moved) else { return };
-    let d = now - g.from;
+    // From the pointer on the screen when the X server can tell it; the window's own
+    // place lags behind the commands that move it, and a move from it swings back.
+    let ppp = ui.ctx().pixels_per_point();
+    let d = match (g.screen_from, crate::scale::pointer_on_screen()) {
+        (Some(from), Some(at)) => {
+            // Asked every frame while held, not only when an event came.
+            ui.ctx().request_repaint();
+            ((at - from) / ppp).round()
+        }
+        _ => {
+            let Some(now) = now.filter(|_| moved) else { return };
+            now - g.from
+        }
+    };
     let w = g.window;
+    let here = ui.input(|i| i.viewport().outer_rect);
     let small = vec2(760.0, 480.0) / ui.ctx().zoom_factor();
     match g.way {
-        None => ui.send_viewport_cmd(ViewportCommand::OuterPosition(w.min + d)),
+        None => {
+            // Asked only when it is not there yet: no stream of moves to the same place.
+            let to = w.min + d;
+            if here.is_none_or(|h| (h.min - to).length() * ppp >= 1.0) {
+                ui.send_viewport_cmd(ViewportCommand::OuterPosition(to));
+            }
+        }
         Some(way) => {
             let (mut l, mut t, mut r, mut b) = (w.left(), w.top(), w.right(), w.bottom());
             use ResizeDirection as R;

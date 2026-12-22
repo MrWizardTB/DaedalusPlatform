@@ -346,7 +346,7 @@ impl Ide {
             .make(&s.theme, &s.scheme, &s.accent, &s.code_colors, system_dark);
         theme::set(&self.ctx, t);
         theme::set_ui_size(&self.ctx, self.settings.ui_font_size);
-        self.ctx.set_zoom_factor(self.settings.zoom);
+        crate::scale::set_zoom(&self.ctx, self.settings.zoom);
         self.apply_fonts();
         self.apply_icons();
         if problems != self.looks.told {

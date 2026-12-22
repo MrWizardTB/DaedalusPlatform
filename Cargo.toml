@@ -12,6 +12,7 @@ license-file = "LICENSE"
 daedalus-text = { path = "crates/daedalus-text" }
 daedalus-platform = { path = "crates/daedalus-platform" }
 daedalus-ui = { path = "crates/daedalus-ui" }
+x11rb = "0.13"
 eframe = { version = "0.38.1", default-features = false, features = ["glow", "x11", "wayland", "clipboard", "links", "accesskit", "system_fonts"] }
 egui = { version = "0.38.1", default-features = false }
 # The same as egui uses, to list and read the fonts of the computer.
