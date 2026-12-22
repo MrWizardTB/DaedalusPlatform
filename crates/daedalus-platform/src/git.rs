@@ -303,6 +303,67 @@ pub fn run(env: &Env, root: &Path, args: &[&str]) -> Result<String, String> {
     process::output(env, &l, root, Duration::from_secs(600)).map_err(|e| e.trim().to_string())
 }
 
+/// The name and e-mail Git writes into commits.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Identity {
+    pub name: String,
+    pub email: String,
+}
+
+/// Git's settings for every repository of the user, or of `file` (for tests).
+fn scope(file: Option<&Path>) -> Vec<String> {
+    match file {
+        Some(f) => vec!["--file".into(), f.to_string_lossy().into_owned()],
+        None => vec!["--global".into()],
+    }
+}
+
+fn config(env: &Env, file: Option<&Path>, args: &[&str]) -> Result<String, String> {
+    let mut all = vec!["config".to_string()];
+    all.extend(scope(file));
+    all.extend(args.iter().map(|a| (*a).to_string()));
+    let all: Vec<&str> = all.iter().map(String::as_str).collect();
+    run(env, &env.home, &all)
+}
+
+/// Who commits, as Git knows it for every repository. A value that is not set is empty.
+pub fn identity(env: &Env, file: Option<&Path>) -> Identity {
+    let get = |key| {
+        config(env, file, &["--get", key])
+            .map(|v| v.trim().to_string())
+            .unwrap_or_default()
+    };
+    Identity {
+        name: get("user.name"),
+        email: get("user.email"),
+    }
+}
+
+/// Writes what changed; an empty value is taken away.
+pub fn set_identity(env: &Env, file: Option<&Path>, was: &Identity, now: &Identity) -> Result<(), String> {
+    for (key, old, new) in [
+        ("user.name", &was.name, &now.name),
+        ("user.email", &was.email, &now.email),
+    ] {
+        let new = new.trim();
+        if new == old.trim() {
+            continue;
+        }
+        if new.is_empty() {
+            // Not set already is as good as taken away.
+            config(env, file, &["--unset", key]).or_else(|e| if e.is_empty() { Ok(String::new()) } else { Err(e) })?;
+        } else {
+            config(env, file, &[key, new])?;
+        }
+    }
+    Ok(())
+}
+
+/// "git version 2.43.0", or nothing when Git is not installed.
+pub fn version(env: &Env) -> Option<String> {
+    run(env, &env.home, &["--version"]).ok().map(|v| v.trim().to_string())
+}
+
 /// Who wrote a line last.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Blame {
@@ -424,6 +485,33 @@ mod tests {
         // Lines after a new one and after a removed one find their old place.
         let h = hunks("a\nb\nc\nd\n", "a\nX\nb\nd\n");
         assert_eq!([0, 1, 2, 3].map(|l| old_line(&h, l)), [Some(0), None, Some(1), Some(3)]);
+    }
+
+    #[test]
+    fn the_identity_is_read_and_written_where_it_is_asked() {
+        let d = test_dir("identity");
+        let file = d.join("gitconfig");
+        let mut env = Env::new("test");
+        env.add_path(vec!["/usr/bin".into()]);
+        env.home = d.clone();
+        // Nothing set yet: empty, not an error.
+        assert_eq!(identity(&env, Some(&file)), Identity::default());
+        let kim = Identity {
+            name: "Kim Lo".into(),
+            email: "kim@example.com".into(),
+        };
+        set_identity(&env, Some(&file), &Identity::default(), &kim).expect("write");
+        assert_eq!(identity(&env, Some(&file)), kim);
+        // Only what changed is written; an empty value is taken away.
+        let only_name = Identity {
+            name: "Kim".into(),
+            email: String::new(),
+        };
+        set_identity(&env, Some(&file), &kim, &only_name).expect("write");
+        assert_eq!(identity(&env, Some(&file)), only_name);
+        // Taking away what is not there is no failure.
+        set_identity(&env, Some(&file), &kim, &only_name).expect("again");
+        assert!(version(&env).is_some_and(|v| v.starts_with("git version")));
     }
 
     fn repo(name: &str) -> (Env, PathBuf) {

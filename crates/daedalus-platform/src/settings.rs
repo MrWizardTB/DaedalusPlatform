@@ -45,6 +45,8 @@ pub struct Settings {
     /// window's buttons in its toolbar.
     pub system_title_bar: bool,
     pub shell: String,
+    /// The package manager New Project offers first; empty is the first one installed.
+    pub package_manager: String,
     pub disabled_plugins: Vec<String>,
     /// Shortcuts the user changed, by action.
     pub keymap: BTreeMap<String, String>,
@@ -73,6 +75,7 @@ impl Default for Settings {
             splash: true,
             system_title_bar: false,
             shell: String::new(),
+            package_manager: String::new(),
             disabled_plugins: Vec::new(),
             keymap: BTreeMap::new(),
             plugin: BTreeMap::new(),

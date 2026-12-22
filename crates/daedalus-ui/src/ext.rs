@@ -129,7 +129,11 @@ pub struct Corner {
 
 #[derive(Clone, Copy)]
 pub struct SettingsPage {
+    /// The group it is listed under, such as "Languages & Frameworks"; empty is on its own.
+    pub group: &'static str,
     pub name: &'static str,
+    /// Words the search over the pages finds it by, besides its name.
+    pub words: &'static str,
     pub ui: fn(&mut Ui, &mut Ide),
 }
 

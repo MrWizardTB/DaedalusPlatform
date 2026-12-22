@@ -138,11 +138,19 @@ pub fn page(ui: &mut Ui, ide: &mut Ide, height: f32) {
         v.found.clear();
     }
     let width = ui.available_width();
-    let list_width = (width * 0.38).clamp(200.0, 280.0);
-    // A fixed height: the window keeps its place whichever plugin is chosen.
-    let layout = egui::Layout::left_to_right(egui::Align::Min);
-    ui.allocate_ui_with_layout(vec2(width, height), layout, |ui| {
-        ui.set_min_height(height);
+    // Narrow (a large size, or inside Settings): the list over the plugin, not beside it.
+    let narrow = width < 560.0;
+    let list_width = if narrow {
+        width
+    } else {
+        (width * 0.38).clamp(200.0, 280.0)
+    };
+    let list_height = if narrow {
+        (height * 0.3).clamp(80.0, 140.0)
+    } else {
+        height - 40.0
+    };
+    let list = |ui: &mut Ui, ide: &mut Ide, v: &mut View| {
         ui.vertical(|ui| {
             ui.set_width(list_width);
             field(ui, id.with("search"), &mut v.words, "Search plugins", list_width);
@@ -150,7 +158,7 @@ pub fn page(ui: &mut Ui, ide: &mut Ide, height: f32) {
             let words = v.words.trim().to_lowercase();
             ScrollArea::vertical()
                 .id_salt("plugins list")
-                .max_height(height - 40.0)
+                .max_height(list_height)
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 1.0;
                     for info in ide.plugins.clone() {
@@ -182,7 +190,8 @@ pub fn page(ui: &mut Ui, ide: &mut Ide, height: f32) {
                     }
                 });
         });
-        ui.add_space(16.0);
+    };
+    let chosen = |ui: &mut Ui, ide: &mut Ide, v: &mut View, tall: f32| {
         ui.vertical(|ui| {
             let Some(info) = ide.plugins.iter().find(|p| Some(p.id) == v.chosen).cloned() else {
                 return;
@@ -192,11 +201,28 @@ pub fn page(ui: &mut Ui, ide: &mut Ide, height: f32) {
             }
             ScrollArea::vertical()
                 .id_salt("plugin page")
-                .max_height(height)
+                .max_height(tall)
                 .show(ui, |ui| {
                     details(ui, ide, &info, &v.found);
                 });
         });
+    };
+    // A fixed height: the window keeps its place whichever plugin is chosen.
+    let layout = if narrow {
+        egui::Layout::top_down(egui::Align::Min)
+    } else {
+        egui::Layout::left_to_right(egui::Align::Min)
+    };
+    ui.allocate_ui_with_layout(vec2(width, height), layout, |ui| {
+        ui.set_min_height(height);
+        list(ui, ide, &mut v);
+        if narrow {
+            ui.add_space(10.0);
+            chosen(ui, ide, &mut v, (height - list_height - 60.0).max(80.0));
+        } else {
+            ui.add_space(16.0);
+            chosen(ui, ide, &mut v, height);
+        }
     });
     ui.data_mut(|d| d.insert_temp(id, v));
 }

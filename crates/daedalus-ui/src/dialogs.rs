@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use daedalus_platform::ext::RunConfig;
+use daedalus_platform::git;
 use daedalus_platform::project;
 use daedalus_platform::search::{self, Hit};
 use daedalus_platform::settings::ThemeChoice;
@@ -19,7 +20,7 @@ use crate::ext::Dialog;
 use crate::ide::{Content, Ide, Tone};
 use crate::keys::Shortcut;
 use crate::widgets::{Look, button, check, field, icon_button, row, text};
-use crate::{icons, shell, theme};
+use crate::{icons, shell, theme, widgets};
 
 /// A window in the middle. `false` when the user left it.
 pub fn modal(ui: &Ui, id: &str, width: f32, title: &str, add: impl FnOnce(&mut Ui)) -> bool {
@@ -101,7 +102,10 @@ pub fn focus_once(ui: &Ui, id: Id, first: &mut bool) {
 }
 
 pub fn name_label(ui: &mut Ui, s: &str) {
-    ui.label(RichText::new(s).color(theme::p().dim));
+    let under = ui.painter().add(egui::Shape::Noop);
+    let r = ui.label(RichText::new(s).color(theme::p().dim));
+    let font = ui.style().text_styles[&egui::TextStyle::Body].clone();
+    widgets::mark_found(ui, under, s, r.rect.left_top(), &font);
 }
 
 pub fn error(ui: &mut Ui, s: &str) {
@@ -598,7 +602,13 @@ impl NewProject {
             .registry
             .package_managers
             .iter()
-            .find(|m| ide.env.find(m.id).is_some())
+            .find(|m| m.id == ide.settings.package_manager)
+            .or_else(|| {
+                ide.registry
+                    .package_managers
+                    .iter()
+                    .find(|m| ide.env.find(m.id).is_some())
+            })
             .or(ide.registry.package_managers.first())
             .map_or("", |m| m.id);
         Self {
@@ -1891,17 +1901,90 @@ pub struct Settings {
     first: bool,
     /// The settings as they were when the dialog opened or Apply was pressed: Cancel goes back to them.
     kept: Option<daedalus_platform::settings::Settings>,
+    /// Git's own settings, read when its page is first shown and written on OK or Apply.
+    git: Option<GitDraft>,
 }
 
-/// What each page of its own is about, for the search over the pages.
-const PAGE_WORDS: [&str; 5] = [
-    "appearance colours colors theme dark light system size zoom window scale last project start",
-    "editor font size line height numbers indentation guides sticky lines function scrolling inlay hints \
-     types parameter names git blame author save reformat spaces trailing line break autosave focus",
-    "keymap shortcuts keys keyboard",
-    "terminal shell runs run login",
-    "plugins extensions made of",
-];
+struct GitDraft {
+    was: git::Identity,
+    now: git::Identity,
+    version: Option<String>,
+    error: String,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Appearance,
+    System,
+    Keymap,
+    Editor,
+    Font,
+    OnSave,
+    Plugins,
+    Git,
+    Terminal,
+    /// A page of a plugin, by its place in `settings_pages`.
+    Plugin(usize),
+}
+
+/// A page of Settings, listed under its group as WebStorm does.
+struct Page {
+    group: &'static str,
+    name: &'static str,
+    /// What the search finds it by, besides its name: the words of its settings.
+    words: &'static str,
+    kind: Kind,
+}
+
+fn pages(ide: &Ide) -> Vec<Page> {
+    let page = |group, name, words, kind| Page {
+        group,
+        name,
+        words,
+        kind,
+    };
+    let mut all = vec![
+        page(
+            "Appearance & Behavior",
+            "Appearance",
+            "colours colors theme dark light system size zoom scale whole window title bar",
+            Kind::Appearance,
+        ),
+        page(
+            "Appearance & Behavior",
+            "System Settings",
+            "startup start open last project reopen splash screen saving save by itself autosave focus run",
+            Kind::System,
+        ),
+        page("", "Keymap", "keymap shortcuts keys keyboard", Kind::Keymap),
+        page(
+            "Editor",
+            "General",
+            "line numbers indentation guides sticky lines first line function scrolling inlay hints types \
+             parameter names git blame who wrote author",
+            Kind::Editor,
+        ),
+        page("Editor", "Font", "font size line height text code", Kind::Font),
+        page(
+            "Editor",
+            "On Save",
+            "file saved save reformat format spaces ends of lines trailing line break newline",
+            Kind::OnSave,
+        ),
+        page("", "Plugins", "plugins extensions language servers", Kind::Plugins),
+        page(
+            "Version Control",
+            "Git",
+            "git name e-mail email identity author commits version",
+            Kind::Git,
+        ),
+    ];
+    for (i, p) in ide.settings_pages.iter().enumerate() {
+        all.push(page(p.group, p.name, p.words, Kind::Plugin(i)));
+    }
+    all.push(page("Tools", "Terminal", "terminal shell login", Kind::Terminal));
+    all
+}
 
 impl Settings {
     pub fn page(name: &'static str) -> Self {
@@ -1911,36 +1994,67 @@ impl Settings {
             ..Self::default()
         }
     }
-}
 
-const PAGES: [&str; 5] = ["Appearance", "Editor", "Keymap", "Terminal and Runs", "Plugins"];
+    /// Git's settings differ from what was read.
+    fn git_changed(&self) -> bool {
+        self.git.as_ref().is_some_and(|g| g.now != g.was)
+    }
+
+    /// Writes Git's settings if they changed. On failure the page says why.
+    fn write_git(&mut self, ide: &Ide) -> bool {
+        let Some(g) = self.git.as_mut() else { return true };
+        if g.now == g.was {
+            return true;
+        }
+        match git::set_identity(&ide.env, None, &g.was, &g.now) {
+            Ok(()) => {
+                g.was = g.now.clone();
+                g.error.clear();
+                true
+            }
+            Err(e) => {
+                g.error = e;
+                false
+            }
+        }
+    }
+}
 
 impl Dialog for Settings {
     fn show(&mut self, ui: &mut Ui, ide: &mut Ide) -> bool {
         let before = ide.settings.clone();
-        let mut names: Vec<&'static str> = PAGES.to_vec();
-        names.extend(ide.settings_pages.iter().map(|p| p.name));
+        let all = pages(ide);
         if !self.want.is_empty() {
-            self.page = names.iter().position(|n| *n == self.want).unwrap_or(0);
+            self.page = all.iter().position(|p| p.name == self.want).unwrap_or(0);
             self.want = "";
         }
         let kept = self.kept.get_or_insert_with(|| ide.settings.clone()).clone();
         // The pages that have the words of the search; a shortcut's name finds Keymap.
         let words = self.search.trim().to_lowercase();
-        let shown: Vec<usize> = (0..names.len())
+        let shown: Vec<usize> = (0..all.len())
             .filter(|&i| {
+                let p = &all[i];
                 words.is_empty()
-                    || names[i].to_lowercase().contains(&words)
-                    || PAGE_WORDS.get(i).is_some_and(|w| w.contains(&words))
-                    || (i == 2 && ide.actions.iter().any(|a| a.name.to_lowercase().contains(&words)))
+                    || p.name.to_lowercase().contains(&words)
+                    || p.group.to_lowercase().contains(&words)
+                    || p.words.contains(&words)
+                    || (p.kind == Kind::Keymap && ide.actions.iter().any(|a| a.name.to_lowercase().contains(&words)))
             })
             .collect();
         if !shown.is_empty() && !shown.contains(&self.page) {
-            self.page = shown[0];
+            // A page whose own settings have the words comes before Keymap, which has
+            // them only in the names of actions.
+            self.page = shown
+                .iter()
+                .copied()
+                .find(|&i| all[i].kind != Kind::Keymap)
+                .unwrap_or(shown[0]);
         }
-        let (mut ok, mut cancel) = (false, false);
-        // Escape belongs to the shortcut that is being pressed.
-        let width = (ui.ctx().content_rect().width() - 60.0).min(860.0);
+        let (mut ok, mut apply, mut cancel) = (false, false, false);
+        let width = (ui.ctx().content_rect().width() - 60.0).min(900.0);
+        let side = 210.0;
+        // Short windows and large sizes keep OK and Cancel on the screen.
+        let tall = (ui.ctx().content_rect().height() - 200.0).clamp(140.0, 450.0);
         let keep = modal(ui, "settings", width, "Settings", |ui| {
             let p = theme::p();
             // As in WebStorm: a line between the pages and the page, from the title down to
@@ -1949,41 +2063,81 @@ impl Dialog for Settings {
             let left = ui.max_rect().left();
             ui.horizontal_top(|ui| {
                 ui.vertical(|ui| {
-                    ui.set_width(180.0);
+                    ui.set_width(side);
                     ui.spacing_mut().item_spacing.y = 1.0;
                     let id = Id::unique("settings search");
                     focus_once(ui, id, &mut self.first);
-                    field(ui, id, &mut self.search, "Search settings", 180.0);
+                    field(ui, id, &mut self.search, "Search settings", side);
                     ui.add_space(6.0);
                     if shown.is_empty() {
                         ui.label(RichText::new("Nothing found").color(p.dim));
                     }
-                    for (i, n) in names.iter().enumerate().filter(|(i, _)| shown.contains(i)) {
-                        let (r, resp) = row(ui, 29.0, i == self.page, n);
-                        ui.painter().text(
-                            pos2(r.left() + 16.0, r.center().y),
-                            Align2::LEFT_CENTER,
-                            n,
-                            theme::ui(13.0),
-                            theme::p().text,
-                        );
-                        if resp.clicked() {
-                            self.page = i;
-                            self.listening = None;
-                        }
-                    }
+                    // As tall as the page beside it; the rest scrolls.
+                    ScrollArea::vertical()
+                        .id_salt("settings pages")
+                        .max_height(tall + 30.0)
+                        .show(ui, |ui| {
+                            ui.set_width(side);
+                            let mut group = "";
+                            for &i in &shown {
+                                let page = &all[i];
+                                if !page.group.is_empty() && page.group != group {
+                                    // The group, open, with its pages under it; a click opens the first.
+                                    let (r, resp) = row(ui, 28.0, false, page.group);
+                                    icons::mono(
+                                        ui.painter(),
+                                        "chevron-down",
+                                        pos2(r.left() + 16.0, r.center().y),
+                                        12.0,
+                                        p.dim,
+                                    );
+                                    ui.painter().text(
+                                        pos2(r.left() + 28.0, r.center().y),
+                                        Align2::LEFT_CENTER,
+                                        page.group,
+                                        theme::ui(13.0),
+                                        p.text,
+                                    );
+                                    if resp.clicked() {
+                                        self.page = i;
+                                        self.listening = None;
+                                    }
+                                }
+                                group = page.group;
+                                let indent = if page.group.is_empty() { 16.0 } else { 40.0 };
+                                let (r, resp) = row(ui, 28.0, i == self.page, page.name);
+                                ui.painter().text(
+                                    pos2(r.left() + indent, r.center().y),
+                                    Align2::LEFT_CENTER,
+                                    page.name,
+                                    theme::ui(13.0),
+                                    p.text,
+                                );
+                                if resp.clicked() {
+                                    self.page = i;
+                                    self.listening = None;
+                                }
+                            }
+                        });
                 });
                 ui.add_space(18.0);
                 ui.vertical(|ui| {
-                    let w = width - 40.0 - 180.0 - 34.0;
+                    let w = width - 40.0 - side - 34.0;
                     ui.set_width(w);
-                    // The name of the page, as WebStorm shows it over the page.
-                    ui.label(
-                        RichText::new(names.get(self.page).copied().unwrap_or_default()).font(theme::semibold(14.0)),
-                    );
+                    // Where the page is, as WebStorm shows it over the page: "Editor › Font".
+                    let page = &all[self.page.min(all.len() - 1)];
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        if !page.group.is_empty() {
+                            ui.label(RichText::new(page.group).font(theme::ui(14.0)).color(p.dim));
+                            ui.label(RichText::new("›").font(theme::ui(14.0)).color(p.faint));
+                        }
+                        ui.label(RichText::new(page.name).font(theme::semibold(14.0)).color(p.text));
+                    });
                     ui.add_space(4.0);
-                    // Short windows and large sizes keep OK and Cancel on the screen.
-                    let tall = (ui.ctx().content_rect().height() - 200.0).clamp(140.0, 450.0);
+                    let kind = page.kind;
+                    // The settings that have the words of the search are marked, as in WebStorm.
+                    widgets::set_found_words(ui, &words);
                     ScrollArea::vertical()
                         .id_salt(self.page)
                         .max_height(tall)
@@ -1993,38 +2147,50 @@ impl Dialog for Settings {
                             ui.set_min_height(tall - 10.0);
                             ui.set_width(w - 14.0);
                             ui.spacing_mut().item_spacing.y = 7.0;
-                            match self.page {
-                                0 => appearance(ui, ide),
-                                1 => editor(ui, ide),
-                                2 => self.keymap(ui, ide),
-                                3 => runs(ui, ide),
-                                4 => plugins(ui, ide),
-                                n => {
-                                    if let Some(p) = ide.settings_pages.get(n - PAGES.len()).copied() {
+                            match kind {
+                                Kind::Appearance => appearance(ui, ide),
+                                Kind::System => system(ui, ide),
+                                Kind::Keymap => self.keymap(ui, ide),
+                                Kind::Editor => editor(ui, ide),
+                                Kind::Font => font(ui, ide),
+                                Kind::OnSave => on_save(ui, ide),
+                                Kind::Plugins => plugins(ui, ide),
+                                Kind::Git => self.git_page(ui, ide),
+                                Kind::Terminal => terminal(ui, ide),
+                                Kind::Plugin(n) => {
+                                    if let Some(p) = ide.settings_pages.get(n).copied() {
                                         (p.ui)(ui, ide);
                                     }
                                 }
                             }
                         });
+                    widgets::set_found_words(ui, "");
                 });
             });
             ui.add_space(8.0);
             let low = ui.cursor().top();
             let edge = Stroke::new(1.0, p.line);
-            ui.painter().vline(left + 180.0 + 9.0, top..=low, edge);
+            ui.painter().vline(left + side + 9.0, top..=low, edge);
             ui.painter().hline(left - 20.0..=left + width - 20.0, low, edge);
             // Changes show at once; Cancel puts back what was there, OK and Apply keep them.
+            let changed = ide.settings != kept || self.git_changed();
             buttons(ui, |ui| {
                 ok = button(ui, "OK", Look::Main).clicked();
-                ui.add_enabled_ui(ide.settings != kept, |ui| {
-                    if button(ui, "Apply", Look::Plain).clicked() {
-                        self.kept = Some(ide.settings.clone());
-                    }
+                ui.add_enabled_ui(changed, |ui| {
+                    apply = button(ui, "Apply", Look::Plain).clicked();
                 });
                 cancel = button(ui, "Cancel", Look::Plain).clicked();
             });
         });
-        // Closed without OK (Cancel, Escape, the cross): as it was.
+        if apply && self.write_git(ide) {
+            self.kept = Some(ide.settings.clone());
+        }
+        // Git's settings that cannot be written keep the dialog open, on their page.
+        if ok && !self.write_git(ide) {
+            ok = false;
+            self.page = all.iter().position(|p| p.kind == Kind::Git).unwrap_or(self.page);
+        }
+        // Closed without OK (Cancel, Escape, the cross): as it was; Git's draft is not written.
         if (cancel || !keep) && !ok {
             ide.settings = kept;
         }
@@ -2036,7 +2202,8 @@ impl Dialog for Settings {
     }
 }
 
-fn choice<T: PartialEq + Copy>(ui: &mut Ui, now: &mut T, all: &[(T, &str)]) {
+/// One of a few, as a row of buttons; the chosen one is marked.
+pub fn choice<T: PartialEq + Copy>(ui: &mut Ui, now: &mut T, all: &[(T, &str)]) {
     let p = theme::p();
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
@@ -2086,7 +2253,10 @@ fn slider(ui: &mut Ui, label: &str, v: &mut f32, range: std::ops::RangeInclusive
         // The name on the left, like every other setting.
         ui.allocate_ui_with_layout(vec2(150.0, 24.0), Layout::left_to_right(egui::Align::Center), |ui| {
             ui.set_min_width(150.0);
-            ui.label(label);
+            let under = ui.painter().add(egui::Shape::Noop);
+            let r = ui.label(label);
+            let font = ui.style().text_styles[&egui::TextStyle::Body].clone();
+            widgets::mark_found(ui, under, label, r.rect.left_top(), &font);
         });
         // A rail that shows, filled in the product's colour up to a round handle.
         let p = theme::p();
@@ -2121,24 +2291,26 @@ fn appearance(ui: &mut Ui, ide: &mut Ide) {
         ],
     );
     ui.add_space(8.0);
-    check(
-        ui,
-        &mut ide.settings.reopen_project,
-        "Open the last project when the IDE starts",
-    );
-    check(
-        ui,
-        &mut ide.settings.splash,
-        "Show the splash screen while the IDE starts",
-    );
+    name_label(ui, "Window");
     check(ui, &mut ide.settings.system_title_bar, "Use the system title bar");
+}
+
+fn system(ui: &mut Ui, ide: &mut Ide) {
+    let s = &mut ide.settings;
+    name_label(ui, "Startup");
+    check(ui, &mut s.reopen_project, "Open the last project when the IDE starts");
+    check(ui, &mut s.splash, "Show the splash screen while the IDE starts");
+    ui.add_space(8.0);
+    name_label(ui, "Saving files");
+    check(
+        ui,
+        &mut s.autosave,
+        "Save by itself when the IDE loses the focus and before a run",
+    );
 }
 
 fn editor(ui: &mut Ui, ide: &mut Ide) {
     let s = &mut ide.settings;
-    slider(ui, "Font size", &mut s.font_size, 9.0..=28.0, 1.0);
-    slider(ui, "Line height", &mut s.line_height, 1.2..=2.2, 0.05);
-    ui.add_space(4.0);
     check(ui, &mut s.line_numbers, "Line numbers");
     check(ui, &mut s.indent_guides, "Lines that show the indentation");
     check(
@@ -2152,19 +2324,46 @@ fn editor(ui: &mut Ui, ide: &mut Ide) {
         &mut s.line_authors,
         "Who wrote the line of the caret, and when (Git)",
     );
+}
+
+/// A few lines of code in the editor's font, as they will look.
+const SAMPLE: &str = "function total(cart) {\n  // Every price, once per item\n  return cart.reduce((sum, item) => sum + item.price, 0);\n}";
+
+fn font(ui: &mut Ui, ide: &mut Ide) {
+    let s = &mut ide.settings;
+    slider(ui, "Font size", &mut s.font_size, 9.0..=28.0, 1.0);
+    slider(ui, "Line height", &mut s.line_height, 1.2..=2.2, 0.05);
     ui.add_space(8.0);
+    let p = theme::p();
+    let size = s.font_size;
+    let step = (size * s.line_height).round();
+    let width = ui.available_width();
+    let lines = SAMPLE.lines().count() as f32;
+    let (r, _) = ui.allocate_exact_size(vec2(width, step * lines + 24.0), Sense::hover());
+    ui.painter()
+        .rect(r, 6.0, p.editor, Stroke::new(1.0, p.line), egui::StrokeKind::Inside);
+    let clip = ui.painter().with_clip_rect(r.shrink(1.0));
+    for (n, line) in SAMPLE.lines().enumerate() {
+        let y = r.top() + 12.0 + step * n as f32 + step / 2.0;
+        clip.text(
+            pos2(r.left() + 14.0, y),
+            Align2::LEFT_CENTER,
+            line,
+            theme::mono(size),
+            p.text,
+        );
+    }
+}
+
+fn on_save(ui: &mut Ui, ide: &mut Ide) {
+    let s = &mut ide.settings;
     name_label(ui, "When a file is saved");
     check(ui, &mut s.format_on_save, "Reformat it");
     check(ui, &mut s.trim_on_save, "Remove spaces at the ends of lines");
     check(ui, &mut s.final_newline, "End it with a line break");
-    check(
-        ui,
-        &mut s.autosave,
-        "Save by itself when the IDE loses the focus and before a run",
-    );
 }
 
-fn runs(ui: &mut Ui, ide: &mut Ide) {
+fn terminal(ui: &mut Ui, ide: &mut Ide) {
     name_label(ui, "Shell of the terminal");
     let hint = std::env::var("SHELL").unwrap_or_default();
     field(ui, Id::unique("shell"), &mut ide.settings.shell, &hint, 360.0);
@@ -2172,8 +2371,48 @@ fn runs(ui: &mut Ui, ide: &mut Ide) {
 }
 
 fn plugins(ui: &mut Ui, ide: &mut Ide) {
-    let height = (ui.ctx().content_rect().height() - 260.0).clamp(200.0, 420.0);
+    // As tall as the Settings page it is in, so only its own parts scroll.
+    let height = (ui.ctx().content_rect().height() - 200.0).clamp(140.0, 450.0) - 16.0;
     crate::plugins::page(ui, ide, height);
+}
+
+impl Settings {
+    fn git_page(&mut self, ui: &mut Ui, ide: &mut Ide) {
+        let p = theme::p();
+        let g = self.git.get_or_insert_with(|| {
+            let was = git::identity(&ide.env, None);
+            GitDraft {
+                now: was.clone(),
+                was,
+                version: git::version(&ide.env),
+                error: String::new(),
+            }
+        });
+        match &g.version {
+            Some(v) => {
+                let at = ide.env.find("git").map(|g| ide.env.short(&g)).unwrap_or_default();
+                ui.label(RichText::new(format!("{v}, at {at}")).color(p.dim));
+            }
+            None => {
+                ui.label(RichText::new("Git is not installed. Install it, then start the IDE again.").color(p.red));
+                return;
+            }
+        }
+        ui.add_space(8.0);
+        name_label(ui, "Name in your commits");
+        field(ui, Id::unique("git name"), &mut g.now.name, "Your Name", 360.0);
+        name_label(ui, "E-mail in your commits");
+        field(ui, Id::unique("git email"), &mut g.now.email, "you@example.com", 360.0);
+        ui.add(
+            egui::Label::new(
+                RichText::new("For every repository on this computer (git config --global). Written on OK or Apply.")
+                    .color(p.faint)
+                    .font(theme::ui(12.0)),
+            )
+            .wrap(),
+        );
+        error(ui, &g.error);
+    }
 }
 
 impl Settings {
@@ -2213,7 +2452,13 @@ impl Settings {
         for (i, a) in list.iter().enumerate() {
             let name = a.name.trim_start_matches('-');
             let keys = ide.keymap.text(i);
-            let f = self.filter.to_lowercase();
+            // Its own field first; empty, the words of the search over the pages.
+            let f = if self.filter.trim().is_empty() {
+                self.search.trim()
+            } else {
+                self.filter.as_str()
+            }
+            .to_lowercase();
             if !name.to_lowercase().contains(&f) && !keys.to_lowercase().contains(&f) {
                 continue;
             }

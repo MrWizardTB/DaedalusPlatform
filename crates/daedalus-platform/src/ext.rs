@@ -334,6 +334,7 @@ pub struct Generator {
 }
 
 /// A program that installs packages and runs generators: npm, pnpm, yarn…
+#[derive(Clone, Copy)]
 pub struct PackageManager {
     /// Also the program's name.
     pub id: &'static str,

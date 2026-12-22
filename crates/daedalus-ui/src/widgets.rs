@@ -179,9 +179,40 @@ fn line(ui: &mut Ui, id: Id, value: &mut String, hint: &str, width: f32, hidden:
         .response
 }
 
+/// The words of a search over settings: labels that have them are marked, as in WebStorm.
+pub fn set_found_words(ui: &Ui, words: &str) {
+    ui.data_mut(|d| d.insert_temp(found_id(), words.to_lowercase()));
+}
+
+fn found_id() -> egui::Id {
+    egui::Id::unique("settings found words")
+}
+
+/// Marks, under `label` drawn at `at`, the words of the search. `under` is a shape added
+/// before the text, so the mark goes beneath it.
+pub fn mark_found(ui: &Ui, under: egui::layers::ShapeIdx, label: &str, at: egui::Pos2, font: &egui::FontId) {
+    let words: String = ui.data(|d| d.get_temp(found_id()).unwrap_or_default());
+    if words.is_empty() {
+        return;
+    }
+    // Lower case keeps the places of letters in the words of these labels.
+    let lower = label.to_lowercase();
+    let (Some(start), true) = (lower.find(&words), lower.len() == label.len()) else {
+        return;
+    };
+    let p = theme::p();
+    let width = |s: &str| ui.painter().layout_no_wrap(s.to_owned(), font.clone(), p.text).size();
+    let before = width(&label[..start]);
+    let found = width(&label[start..start + words.len()]);
+    let r = Rect::from_min_size(pos2(at.x + before.x, at.y), vec2(found.x, found.y.max(before.y)));
+    ui.painter()
+        .set(under, egui::Shape::rect_filled(r.expand2(vec2(1.0, 0.0)), 2.0, p.found));
+}
+
 pub fn check(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
     let p = theme::p();
     let g = ui.painter().layout_no_wrap(label.to_owned(), theme::ui(13.0), p.text);
+    let under = ui.painter().add(egui::Shape::Noop);
     let (rect, mut r) = ui.allocate_exact_size(vec2(g.size().x + 24.0, 24.0), Sense::click());
     if r.clicked() {
         *on = !*on;
@@ -193,8 +224,9 @@ pub fn check(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
         ui.painter()
             .rect_stroke(b.expand(2.0), 5.0, Stroke::new(1.5, p.focus), StrokeKind::Inside);
     }
-    ui.painter()
-        .galley(pos2(rect.left() + 24.0, rect.center().y - g.size().y / 2.0), g, p.text);
+    let at = pos2(rect.left() + 24.0, rect.center().y - g.size().y / 2.0);
+    mark_found(ui, under, label, at, &theme::ui(13.0));
+    ui.painter().galley(at, g, p.text);
     r.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, *on, label));
     r
 }
