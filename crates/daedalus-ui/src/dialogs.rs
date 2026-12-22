@@ -2065,7 +2065,7 @@ fn pages(ide: &Ide) -> Vec<Page> {
         page(
             "Editor",
             "Font",
-            "font fonts family size line height text code ligatures monospaced folder installed",
+            "font fonts family size line height text code ligatures monospaced folder installed fallback letters missing chinese japanese korean cjk",
             Kind::Font,
         ),
         page(
@@ -2809,7 +2809,7 @@ fn editor(ui: &mut Ui, ide: &mut Ide) {
 }
 
 /// A few lines of code in the editor's font, as they will look.
-const SAMPLE: &str = "function total(cart) {\n  // Every price, once per item\n  return cart.reduce((sum, item) => sum + item.price, 0);\n}";
+const SAMPLE: &str = "function total(cart) {\n  // Every price, once per item: Größe, 价格, Ωμέγα\n  return cart.reduce((sum, item) => sum + item.price, 0);\n}";
 
 fn font(ui: &mut Ui, ide: &mut Ide) {
     name_label(ui, "Font");
@@ -2873,7 +2873,7 @@ fn font_choice(ui: &mut Ui, ide: &mut Ide, what: FontFor) {
     let mut only = ui.data(|d| d.get_temp::<bool>(only_id)).unwrap_or(true);
     let bundled = match what {
         FontFor::Code => "JetBrains Mono (comes with the IDE)",
-        FontFor::Fallback => "None: the fonts that come with the IDE",
+        FontFor::Fallback => "Automatic: a font of this computer that has the letter",
         FontFor::Ui => "Inter (comes with the IDE)",
     };
     let Some(families) = ide.looks.families.clone() else {

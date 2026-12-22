@@ -115,6 +115,11 @@ pub struct Editor {
     pub wrap: Option<bool>,
     /// Where the lines are on screen; made again when text, folds or width change.
     rows: Option<Arc<wrap::Rows>>,
+    /// The line at the top of the view and how far into it the view is scrolled, in
+    /// points, as last drawn.
+    top: (usize, f32),
+    /// A top line to scroll to once the rows are made again.
+    keep_top: Option<(usize, f32)>,
     /// Which view of the file this is: 0, or the tab of a second view in a split.
     pub view: u64,
 }
@@ -131,6 +136,7 @@ pub struct View {
     reveal: bool,
     visible: Range<usize>,
     rows: Option<Arc<wrap::Rows>>,
+    top: (usize, f32),
     hover: Hover,
     completing: Option<Completing>,
     signature: Option<Signature>,
@@ -173,6 +179,7 @@ impl Editor {
         swap(&mut self.reveal, &mut v.reveal);
         swap(&mut self.visible, &mut v.visible);
         swap(&mut self.rows, &mut v.rows);
+        swap(&mut self.top, &mut v.top);
         swap(&mut self.hover, &mut v.hover);
         swap(&mut self.completing, &mut v.completing);
         swap(&mut self.signature, &mut v.signature);
@@ -181,17 +188,17 @@ impl Editor {
         swap(&mut self.wrap, &mut v.wrap);
         swap(&mut self.find, &mut v.find);
         // The view put away remembers the text it saw.
-        let top = v.visible.start.min(self.buffer.len_lines().saturating_sub(1));
+        let top = v.top.0.min(self.buffer.len_lines().saturating_sub(1));
         v.seen = Some((self.buffer.version(), self.buffer.rope().line_to_char(top)));
         // The view coming back follows what was written in the other one meanwhile:
         // its carets stay with their text, and so does its top line.
         if let Some((version, top_at)) = seen {
             let b = &self.buffer;
             if let Some(now) = b.follow(version, top_at) {
-                let (old_top, new_top) = (self.visible.start, b.rope().char_to_line(now.min(b.rope().len_chars())));
-                if old_top > 0 && new_top != old_top {
-                    let row = self.scroll.y / old_top as f32;
-                    self.scroll.y = (self.scroll.y + (new_top as f32 - old_top as f32) * row).max(0.0);
+                let line = b.rope().char_to_line(now.min(b.rope().len_chars()));
+                // Put back by the rows made again, as many rows as each line has now.
+                if line != self.top.0 {
+                    self.keep_top = Some((line, self.top.1));
                 }
             }
             let follow = |p: usize| b.follow(version, p).unwrap_or(p);
@@ -300,6 +307,8 @@ impl Editor {
             visible: 0..0,
             wrap: None,
             rows: None,
+            top: (0, 0.0),
+            keep_top: None,
             view: 0,
         }
     }

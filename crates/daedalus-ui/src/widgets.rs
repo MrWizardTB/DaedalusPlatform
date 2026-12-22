@@ -596,6 +596,13 @@ pub fn dropdown_find(ui: &mut Ui, id: Id, now: &str, items: &[(String, &str)], w
                 ui.memory_mut(|m| m.request_focus(field_id));
             }
             let words = q.to_lowercase();
+            // Enter takes the first that has the name typed, as it is shown at the top.
+            let first = items
+                .iter()
+                .position(|(name, _)| words.is_empty() || name.to_lowercase().contains(&words));
+            if ui.input(|i| i.key_pressed(egui::Key::Enter)) && !words.is_empty() {
+                picked = first;
+            }
             ui.add_space(4.0);
             egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
                 let mut n = 0;

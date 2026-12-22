@@ -205,6 +205,8 @@ fn text_area(ui: &mut Ui, ed: &mut Editor, ide: &mut Ide, body: Rect) {
     ed.scroll.y = ed.scroll.y.clamp(0.0, most);
     ed.scroll.x = if wrapping { 0.0 } else { ed.scroll.x.max(0.0) };
     let first = (ed.scroll.y / m.row) as usize;
+    let top = map.line_at(first).0;
+    ed.top = (top, ed.scroll.y - map.row_of(top, 0) as f32 * m.row);
     let last = (((ed.scroll.y + view) / m.row) as usize + 1).min(total);
     let mut lines: Vec<usize> = (first..last).map(|r| map.line_at(r).0).collect();
     lines.dedup();
@@ -643,7 +645,9 @@ fn rows_of(ui: &Ui, ed: &mut Editor, width: Option<f32>, size: f32, row: f32) ->
             })
         }
     });
-    if let Some(top) = top {
+    if let Some((line, into)) = ed.keep_top.take() {
+        ed.scroll.y = rows.row_of(line, 0) as f32 * row + into;
+    } else if let Some(top) = top {
         ed.scroll.y = rows.row_of(top, 0) as f32 * row;
     }
     ed.rows = Some(rows.clone());
