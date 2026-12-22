@@ -92,6 +92,10 @@ impl Client {
             json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": init}),
         ))
         .ok();
+        // Sent right after `initialized`, before any file is opened.
+        if let Some(told) = told(spec) {
+            tx.send(Out::Later(told)).ok();
+        }
         let back = tx.clone();
         let (settings, own) = (spec.settings, spec.answer);
         let server = spec.name;
@@ -171,6 +175,18 @@ impl Drop for Client {
             process::kill_tree(process);
         });
     }
+}
+
+/// The settings a server must be told rather than asked for.
+fn told(spec: &ServerSpec) -> Option<Value> {
+    let settings: serde_json::Map<String, Value> = spec
+        .push
+        .iter()
+        .map(|s| ((*s).to_string(), (spec.settings)(s)))
+        .collect();
+    (!settings.is_empty()).then(
+        || json!({"jsonrpc": "2.0", "method": "workspace/didChangeConfiguration", "params": {"settings": settings}}),
+    )
 }
 
 fn write_loop(mut stdin: impl Write, rx: &Receiver<Out>) {
@@ -938,6 +954,17 @@ mod tests {
         assert_eq!(all[0], json!(1));
         assert_eq!(all[1]["method"], "initialized");
         assert_eq!(all[2..], [json!(2), json!(3)]);
+    }
+
+    #[test]
+    fn some_settings_are_told_not_asked() {
+        let mut spec = ServerSpec::default();
+        assert!(told(&spec).is_none());
+        spec.push = &["json"];
+        spec.settings = |s| json!({"asked": s});
+        let m = told(&spec).expect("told");
+        assert_eq!(m["method"], "workspace/didChangeConfiguration");
+        assert_eq!(m["params"]["settings"]["json"]["asked"], "json");
     }
 
     #[test]

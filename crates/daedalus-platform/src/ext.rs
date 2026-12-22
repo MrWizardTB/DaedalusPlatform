@@ -22,7 +22,8 @@ pub struct Language {
     /// Whole file names, such as "Makefile".
     pub file_names: &'static [&'static str],
     pub grammar: Option<tree_sitter::Language>,
-    /// Colours of one line in bytes, for small formats without a grammar.
+    /// Colours of one line in bytes, for small formats. With a grammar beside it, the
+    /// lexer still colours and the grammar gives the outline and folds.
     pub lexer: Option<Lexer>,
     /// Queries with the usual capture names (`@keyword`, `@string`, …).
     pub highlights: String,
@@ -136,6 +137,9 @@ pub struct ServerSpec {
     pub options: fn(&Env, &Path) -> serde_json::Value,
     /// Answers `workspace/configuration` by section.
     pub settings: fn(section: &str) -> serde_json::Value,
+    /// Sections of `settings` the server does not ask for but must be told, once it
+    /// is ready (`workspace/didChangeConfiguration`); the JSON server is one.
+    pub push: &'static [&'static str],
     /// What to do when it is not installed.
     pub missing: &'static str,
     /// Only for projects that use what it knows. Reads files only.
@@ -155,6 +159,7 @@ impl Default for ServerSpec {
             launch: |_| None,
             options: |_, _| serde_json::Value::Null,
             settings: |_| serde_json::Value::Null,
+            push: &[],
             missing: "",
             wanted: |_| true,
             answer: |_, _| None,

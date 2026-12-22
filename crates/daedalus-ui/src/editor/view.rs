@@ -524,16 +524,17 @@ fn color_tokens(ed: &mut Editor, from: usize, to: usize) {
     let end = rope.line_to_byte((to + 1).min(rope.len_lines())).min(start + 400_000);
     let v = ed.buffer.version();
     if !ed.tokens.as_ref().is_some_and(|t| t.0 == v && t.1 == (start..end)) {
+        // A lexer, when there is one, colours; a grammar beside it gives the outline.
         let tokens = match (&ed.syntax, lexer) {
-            (Some(s), _) => s.tokens(rope, start..end),
-            (None, Some(f)) => (from..=to.min(ed.buffer.len_lines() - 1))
+            (Some(s), None) => s.tokens(rope, start..end),
+            (_, Some(f)) => (from..=to.min(ed.buffer.len_lines() - 1))
                 .flat_map(|l| {
                     let base = rope.line_to_byte(l);
                     let line = f(&ed.buffer.line_text(l)).into_iter();
                     line.map(move |(r, t)| (r.start + base..r.end + base, t))
                 })
                 .collect(),
-            _ => Vec::new(),
+            (None, None) => Vec::new(),
         };
         ed.tokens = Some((v, start..end, tokens));
     }
