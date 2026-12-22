@@ -949,9 +949,9 @@ pub fn inspection(ui: &mut Ui, ide: &mut Ide, ed: &crate::editor::Editor, body: 
         .sum();
     let r = Rect::from_min_max(pos2(end - width - 2.0, y - 10.0), pos2(end + 6.0, y + 10.0));
     let resp = ui.interact(r, ui.scope_id().with("inspection"), Sense::click());
-    // Over long lines it keeps its own ground.
-    ui.painter()
-        .rect_filled(r, theme::R_ROW, if resp.hovered() { p.hover } else { p.editor });
+    if resp.hovered() {
+        ui.painter().rect_filled(r, theme::R_ROW, p.hover);
+    }
     let mut x = end;
     for (icon, color, n) in parts {
         if !n.is_empty() {
