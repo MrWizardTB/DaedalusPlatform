@@ -1,5 +1,6 @@
 //! The small parts every window is made of.
 
+use egui::emath::GuiRounding as _;
 use egui::{
     Align2, Color32, CursorIcon, FontId, Frame, Id, Key, Margin, Painter, Pos2, Rect, Response, Role, Sense, Stroke,
     StrokeKind, TextEdit, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2,
@@ -245,7 +246,15 @@ pub fn check_box(painter: &Painter, b: Rect, on: bool) {
 }
 
 /// One line of a list: the whole width, hovered and selected.
+/// A height as whole pixels. Rows of a list that are not, such as 25 points at 90 %
+/// (22.5 pixels), are 22 and 23 pixels apart, and the pattern shakes as they scroll.
+pub fn whole(ui: &Ui, height: f32) -> f32 {
+    let ppp = ui.pixels_per_point();
+    (height * ppp).round().max(1.0) / ppp
+}
+
 pub fn row(ui: &mut Ui, height: f32, selected: bool, label: &str) -> (Rect, Response) {
+    let height = whole(ui, height);
     let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
     row_ground(ui, rect, &r, selected);
     r.widget_info(|| WidgetInfo::selected(Role::ListBoxOption, true, selected, label));
@@ -409,9 +418,33 @@ pub fn splitter(
         });
         ui.painter().rect_filled(rect.expand(0.5), 0.0, p.accent);
     }
-    if r.dragged() {
-        let d = if vertical { r.drag_delta().x } else { r.drag_delta().y };
-        *size = (*size + if before { d } else { -d }).clamp(*limits.start(), (*limits.end()).max(*limits.start()));
+    // The edge stays where the pointer holds it: from the pointer and where it took
+    // hold, not from movements added up, which lose it once a limit stops the edge.
+    // Sizes are whole pixels, so what is beside the edge moves by whole pixels.
+    let along = |q: Pos2| if vertical { q.x } else { q.y };
+    let edge = along(rect.center());
+    let held = r.id.with("held");
+    if r.drag_started()
+        && let Some(q) = r.interact_pointer_pos()
+    {
+        let (from, at) = (along(q) - edge, *size);
+        ui.data_mut(|d| d.insert_temp(held, (from, at, edge)));
+    }
+    if r.dragged()
+        && let (Some(q), Some((from, at, edge_then))) = (
+            r.interact_pointer_pos(),
+            ui.data(|d| d.get_temp::<(f32, f32, f32)>(held)),
+        )
+    {
+        let d = along(q) - from - edge_then;
+        let ppp = ui.pixels_per_point();
+        let wanted = at + if before { d } else { -d };
+        *size = wanted
+            .clamp(*limits.start(), (*limits.end()).max(*limits.start()))
+            .round_to_pixels(ppp);
+    }
+    if r.drag_stopped() {
+        ui.data_mut(|d| d.remove::<(f32, f32, f32)>(held));
     }
 }
 

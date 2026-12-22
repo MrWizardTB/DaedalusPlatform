@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use daedalus_platform::project;
 use daedalus_platform::text::search::fuzzy;
+use egui::emath::GuiRounding as _;
 use egui::{Align2, Color32, CursorIcon, Painter, Popup, Rect, Response, Sense, Stroke, Ui, pos2, vec2};
 
 use crate::ext::{Side, ToolWindow};
@@ -64,7 +65,11 @@ pub fn show(ui: &mut Ui, ide: &mut Ide, windows: &mut [Box<dyn ToolWindow>], scr
     );
     if !ide.layout.bottom.is_empty() {
         let most = work.height() - 160.0;
-        let h = ide.layout.bottom_size.clamp(90.0, most.max(90.0));
+        let h = ide
+            .layout
+            .bottom_size
+            .clamp(90.0, most.max(90.0))
+            .round_to_pixels(ui.pixels_per_point());
         let r = Rect::from_min_max(pos2(work.left(), work.bottom() - h), work.max);
         work.max.y = r.top() - 1.0;
         let id = ide.layout.bottom;
@@ -75,7 +80,11 @@ pub fn show(ui: &mut Ui, ide: &mut Ide, windows: &mut [Box<dyn ToolWindow>], scr
     }
     if !ide.layout.left.is_empty() {
         let most = (work.width() - 300.0).max(180.0);
-        let w = ide.layout.left_size.clamp(180.0, most);
+        let w = ide
+            .layout
+            .left_size
+            .clamp(180.0, most)
+            .round_to_pixels(ui.pixels_per_point());
         let r = Rect::from_min_max(work.min, pos2(work.left() + w, work.bottom()));
         work.min.x = r.right() + 1.0;
         let id = ide.layout.left;
@@ -86,7 +95,11 @@ pub fn show(ui: &mut Ui, ide: &mut Ide, windows: &mut [Box<dyn ToolWindow>], scr
     }
     if !ide.layout.right.is_empty() {
         let most = (work.width() - 260.0).max(200.0);
-        let w = ide.layout.right_size.clamp(200.0, most);
+        let w = ide
+            .layout
+            .right_size
+            .clamp(200.0, most)
+            .round_to_pixels(ui.pixels_per_point());
         let r = Rect::from_min_max(pos2(work.right() - w, work.top()), work.max);
         work.max.x = r.left() - 1.0;
         let id = ide.layout.right;
@@ -901,7 +914,7 @@ fn editors(ui: &mut Ui, ide: &mut Ide, rect: Rect) {
     // Two panes, with a line between them that moves.
     let (down, share) = (split.down, split.share);
     let whole = if down { rect.height() } else { rect.width() };
-    let mut first = (whole * share).round();
+    let mut first = (whole * share).round_to_pixels(ui.pixels_per_point());
     let (a, line, b) = if down {
         let y = rect.top() + first;
         (

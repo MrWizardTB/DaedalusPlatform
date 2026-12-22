@@ -351,22 +351,23 @@ impl ToolWindow for Tree {
             ui.memory_mut(|m| m.set_focus_lock_filter(id, all));
             self.keys(ui, ide, &rows);
         }
+        let row = crate::widgets::whole(ui, ROW);
         ScrollArea::vertical().auto_shrink(false).show_viewport(ui, |ui, view| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            ui.set_height(rows.len() as f32 * ROW + 40.0);
+            ui.set_height(rows.len() as f32 * row + 40.0);
             let top = ui.min_rect().top();
             let left = ui.min_rect().left();
             let width = ui.available_width();
             if std::mem::take(&mut self.scroll_to)
                 && let Some(i) = rows.iter().position(|r| Some(&r.path) == self.selected.as_ref())
             {
-                let y = top + i as f32 * ROW;
-                ui.scroll_to_rect(Rect::from_min_size(pos2(left, y), vec2(width, ROW)), None);
+                let y = top + i as f32 * row;
+                ui.scroll_to_rect(Rect::from_min_size(pos2(left, y), vec2(width, row)), None);
             }
-            let first = (view.top() / ROW).max(0.0) as usize;
-            let last = ((view.bottom() / ROW) as usize + 1).min(rows.len());
+            let first = (view.top() / row).max(0.0) as usize;
+            let last = ((view.bottom() / row) as usize + 1).min(rows.len());
             for (i, r) in rows.iter().enumerate().take(last).skip(first) {
-                let rect = Rect::from_min_size(pos2(left, top + i as f32 * ROW), vec2(width, ROW));
+                let rect = Rect::from_min_size(pos2(left, top + i as f32 * row), vec2(width, row));
                 let resp = ui.interact(rect, id.with(&r.path), Sense::click());
                 let on = self.selected.as_ref() == Some(&r.path);
                 let inner = rect.shrink2(vec2(7.0, 0.0));

@@ -591,7 +591,10 @@ fn answer(ide: &mut Ide, i: usize, why: Ask, result: Result<Value, String>) {
                 && e.buffer.version() == version
                 && e.hints_for == Some((version, line))
             {
-                e.hints = lsp::inlay_hints(&v);
+                let lines = hint_lines(line, e.buffer.len_lines());
+                let same = e.hints_of == version;
+                merge_hints(&mut e.hints, same, lines, lsp::inlay_hints(&v));
+                e.hints_of = version;
             }
         }
         Ask::Problems { path } => {
@@ -1325,6 +1328,24 @@ fn run_fix(ide: &mut Ide, i: usize, fix: &Value) {
     }
 }
 
+/// The lines asked about for the block of 60 lines that begins at `block`.
+fn hint_lines(block: usize, lines: usize) -> (usize, usize) {
+    (block.saturating_sub(60), (block + 180).min(lines))
+}
+
+/// The hints of a reply for the lines `from..to`, in place of those lines' old ones.
+/// The other lines keep theirs, for the same text, so a line scrolled past does not
+/// lose its hints and get them back, moving its code sideways each time.
+fn merge_hints(had: &mut Vec<lsp::InlayHint>, same_text: bool, (from, to): (usize, usize), new: Vec<lsp::InlayHint>) {
+    if same_text {
+        had.retain(|h| h.pos.line < from || h.pos.line >= to);
+    } else {
+        had.clear();
+    }
+    had.extend(new);
+    had.sort_by_key(|h| (h.pos.line, h.pos.unit));
+}
+
 /// Types and parameter names for the lines in view.
 fn hints(ide: &mut Ide) {
     if !ide.settings.inlay_hints {
@@ -1344,7 +1365,7 @@ fn hints(ide: &mut Ide) {
     {
         return;
     }
-    let (from, to) = (block.saturating_sub(60), (block + 180).min(e.buffer.len_lines()));
+    let (from, to) = hint_lines(block, e.buffer.len_lines());
     let end = Pos::of(&e.buffer, e.buffer.pos(to, usize::MAX));
     let params = json!({
         "textDocument": {"uri": lsp::to_uri(&path)},
@@ -1410,4 +1431,28 @@ pub fn jump(ide: &mut Ide, ed: &Editor) {
     ask_later(ide, ed, "definitionProvider", "textDocument/definition", |_, _| {
         Ask::Definition
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hint(line: usize) -> lsp::InlayHint {
+        lsp::InlayHint {
+            pos: Pos { line, unit: 0 },
+            label: format!(": {line}"),
+            before: false,
+            after: false,
+        }
+    }
+
+    #[test]
+    fn a_reply_replaces_only_the_hints_of_its_lines() {
+        let mut had = vec![hint(5), hint(70), hint(200)];
+        merge_hints(&mut had, true, (60, 240), vec![hint(70), hint(230)]);
+        let lines: Vec<usize> = had.iter().map(|h| h.pos.line).collect();
+        assert_eq!(lines, [5, 70, 230], "line 5 keeps its hint; 200 had none in the reply");
+        merge_hints(&mut had, false, (0, 180), vec![hint(1)]);
+        assert_eq!(had.len(), 1, "hints of another text are dropped");
+    }
 }

@@ -96,6 +96,8 @@ pub struct Editor {
     pub problems: BTreeMap<&'static str, Vec<Diagnostic>>,
     pub hints: Vec<InlayHint>,
     pub hints_for: Option<(u64, usize)>,
+    /// The version of the text the hints in `hints` were given for.
+    pub hints_of: u64,
     pub colors: Vec<lsp::ColorAt>,
     pub colors_for: Option<u64>,
     /// Who wrote each line of the last commit; the outer `None` means not read.
@@ -135,6 +137,7 @@ pub struct View {
     id: u64,
     carets: Carets,
     scroll: Vec2,
+    drawn: Option<(Vec2, Vec2)>,
     scroll_to: Option<Vec2>,
     reveal: bool,
     visible: Range<usize>,
@@ -178,6 +181,7 @@ impl Editor {
         swap(&mut self.view, &mut v.id);
         swap(&mut self.carets, &mut v.carets);
         swap(&mut self.scroll, &mut v.scroll);
+        swap(&mut self.drawn, &mut v.drawn);
         swap(&mut self.scroll_to, &mut v.scroll_to);
         swap(&mut self.reveal, &mut v.reveal);
         swap(&mut self.visible, &mut v.visible);
@@ -294,6 +298,7 @@ impl Editor {
             problems: BTreeMap::new(),
             hints: Vec::new(),
             hints_for: None,
+            hints_of: 0,
             colors: Vec::new(),
             colors_for: None,
             blame: None,
