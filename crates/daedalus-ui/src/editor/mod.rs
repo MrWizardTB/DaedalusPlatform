@@ -105,6 +105,10 @@ pub struct Editor {
     /// Places that change together (a tag's name and its closing tag's), in letters,
     /// for a version of the text; typing in one writes the same in the others.
     pub linked: Option<(u64, Vec<Range<usize>>)>,
+    /// The tests written in the file, for a version of it, with run marks beside them.
+    pub test_marks: Option<(u64, Vec<daedalus_platform::ext::TestMark>)>,
+    /// Whether the file is one of tests a plugin can run, told by its name.
+    pub testable: Option<bool>,
     /// The version and caret the places were last asked for.
     pub linked_for: Option<(u64, usize)>,
     /// The plugins' colour finders, set before lines are laid out: a line whose
@@ -313,6 +317,8 @@ impl Editor {
             colors_for: None,
             linked: None,
             linked_for: None,
+            test_marks: None,
+            testable: None,
             color_finders: Vec::new(),
             blame: None,
             find: Find::default(),

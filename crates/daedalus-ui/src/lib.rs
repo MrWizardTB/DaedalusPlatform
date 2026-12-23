@@ -31,6 +31,7 @@ mod setup;
 mod shell;
 mod splash;
 pub mod svgview;
+pub mod tests;
 pub mod theme;
 pub mod updates;
 mod welcome;

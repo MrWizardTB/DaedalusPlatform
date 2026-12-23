@@ -200,6 +200,8 @@ pub struct Ide {
     git_again: bool,
     pub code: Code,
     pub runs: Runs,
+    /// What the last run of tests found.
+    pub tests: crate::tests::Tests,
     pub debug: Debug,
     pub notes: Vec<Note>,
     pub dialogs: Vec<Box<dyn Dialog>>,
@@ -356,6 +358,7 @@ impl Ide {
             git_again: false,
             code: Code::default(),
             runs: Runs::default(),
+            tests: crate::tests::Tests::default(),
             debug: Debug::default(),
             notes: Vec::new(),
             dialogs: Vec::new(),
@@ -1662,6 +1665,7 @@ impl Ide {
         }
         crate::code::tick(self);
         crate::updates::tick(self);
+        crate::tests::tick(self);
         if let Some(p) = self.active_path().filter(|p| self.seen.last() != Some(p)) {
             self.saw(&p);
         }

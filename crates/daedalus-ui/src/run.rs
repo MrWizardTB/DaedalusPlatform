@@ -158,6 +158,16 @@ fn begin(ide: &mut Ide, c: RunConfig, launch: &Launch, debugger: Option<Arc<dyn 
     };
     let debug = debugger.is_some();
     let id = ide.runs.id();
+    // Tests whose results a plugin reads show them in the Tests window.
+    let tests = !debug
+        && ide
+            .registry
+            .run_type(&c.kind)
+            .zip(ide.project.as_ref())
+            .is_some_and(|(k, p)| k.tests(&c, p));
+    if tests {
+        crate::tests::began(ide, &c, id);
+    }
     let mut console = Console::start(id, &c.name, &ide.env, launch, &root, &ide.ctx);
     console.screen.print(&format!("\x1b[2m{}\x1b[0m\n", launch.text()));
     if let Some(d) = debugger {
@@ -180,7 +190,13 @@ fn begin(ide: &mut Ide, c: RunConfig, launch: &Launch, debugger: Option<Arc<dyn 
             ide.runs.active = ide.runs.list.len() - 1;
         }
     }
-    ide.show_window(if debug { "debug" } else { "run" });
+    ide.show_window(if debug {
+        "debug"
+    } else if tests {
+        "tests"
+    } else {
+        "run"
+    });
 }
 
 pub fn close(ide: &mut Ide, i: usize) {
@@ -284,8 +300,10 @@ pub fn tick(ide: &mut Ide) {
     for (id, name, code, stopped) in ended {
         files = true;
         crate::debug::ended(ide, id);
+        // Tests say how they ended in their own window.
+        let tested = crate::tests::ended(ide, id, stopped);
         let seen = ide.layout.bottom == "run" || ide.layout.bottom == "debug";
-        if !seen && !stopped && code != Some(0) {
+        if !tested && !seen && !stopped && code != Some(0) {
             ide.note(
                 Tone::Error,
                 &format!("'{name}' failed"),

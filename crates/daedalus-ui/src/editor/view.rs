@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use daedalus_platform::ext::{Outcome, TestPick};
 use daedalus_platform::git::{self, LineMark};
 use daedalus_platform::lsp::Severity;
 use daedalus_platform::syntax::Token;
@@ -30,6 +31,8 @@ struct Metrics {
     ligatures: bool,
     /// Where the text begins, from the left edge.
     gutter: f32,
+    /// Room for the run marks of tests, left of the margin's marks.
+    slot: f32,
     text: Rect,
 }
 
@@ -123,8 +126,17 @@ fn text_area(ui: &mut Ui, ed: &mut Editor, ide: &mut Ide, body: Rect) {
     // Rows of whole pixels, on whole pixels: at a zoom such as 90 %, rows of 18.9 pixels
     // would be 18 or 19 apart, in a pattern that moves as the text scrolls, and shakes.
     let ppp = ui.pixels_per_point();
-    let gutter = (numbers + 20.0).round_to_pixels(ppp);
+    // A file of tests has room for its run marks from the start, told by its name, so
+    // the text does not move when the marks are found.
+    let slot = if testable(ide, ed) {
+        test_marks(ide, ed);
+        18.0
+    } else {
+        0.0
+    };
+    let gutter = (numbers + 20.0 + slot).round_to_pixels(ppp);
     let m = Metrics {
+        slot,
         row: (size * ide.settings.line_height * ppp).round().max(1.0) / ppp,
         size,
         ligatures: ide.settings.ligatures,
@@ -553,7 +565,7 @@ fn draw_sticky(ui: &Ui, ed: &mut Editor, sticky: &[usize], m: &Metrics, body: Re
         );
         if numbers {
             painter.text(
-                pos2(body.left() + m.gutter - 28.0, y + m.row / 2.0),
+                pos2(body.left() + m.gutter - 28.0 - m.slot, y + m.row / 2.0),
                 Align2::RIGHT_CENTER,
                 (l + 1).to_string(),
                 theme::mono(m.size),
@@ -1023,8 +1035,62 @@ fn gutter_marks(
     let can_debug = ide.registry.run_types.iter().any(|t| t.debugs());
     let mut fold = None;
     for (l, line) in rows {
-        let c = pos2(body.left() + m.gutter - 28.0, line.y + m.row / 2.0);
+        let c = pos2(body.left() + m.gutter - 28.0 - m.slot, line.y + m.row / 2.0);
         let on_line = over.is_some_and(|q| q.y >= line.y && q.y < line.y + m.row);
+        let mark = if line.start == 0 {
+            ed.test_marks
+                .as_ref()
+                .and_then(|t| t.1.iter().find(|t| t.line == *l))
+                .cloned()
+        } else {
+            None
+        };
+        let mark_at = pos2(c.x + 12.0, c.y);
+        let on_mark =
+            mark.is_some() && over.is_some_and(|q| Rect::from_center_size(mark_at, vec2(18.0, m.row)).contains(q));
+        // The run mark of a test written here.
+        if let Some(mark) = &mark {
+            let at = mark_at;
+            let (icon, color) = match ide.tests.outcome_of(&ed.path, mark) {
+                Some(Outcome::Failed) => ("test-failed", p.red),
+                Some(Outcome::Passed) => ("test-passed", p.green),
+                Some(Outcome::Skipped) => ("test-skipped", p.faint),
+                None => ("run", p.green),
+            };
+            let size = if icon == "run" { 12.0 } else { 14.0 };
+            icons::mono(
+                ui.painter(),
+                icon,
+                at,
+                size,
+                if on_mark { color } else { color.gamma_multiply(0.85) },
+            );
+            if on_mark {
+                ui.set_cursor_icon(egui::CursorIcon::PointingHand);
+                let what = if mark.group && mark.name.is_empty() {
+                    "Run the tests of this file".to_string()
+                } else {
+                    format!("Run '{}'", mark.name)
+                };
+                egui::Tooltip::always_open(
+                    ui.ctx().clone(),
+                    ui.layer_id(),
+                    id.with(("test", *l)),
+                    egui::PopupAnchor::Pointer,
+                )
+                .show(|ui| ui.label(what));
+            }
+            if on_mark && r.clicked() {
+                ide.tests.queued.push(TestPick {
+                    file: ed.path.clone(),
+                    groups: mark.groups.clone(),
+                    name: mark.name.clone(),
+                    line: Some(mark.line),
+                    group: mark.group,
+                });
+                ui.ctx().request_repaint();
+            }
+        }
         let breakpoint = ide.debug.has(&ed.path, *l);
         // A wrapped line has its number and marks on its first row; the change bar runs on all.
         if line.start > 0 {
@@ -1032,7 +1098,7 @@ fn gutter_marks(
             ui.painter().circle_filled(c - vec2(5.0, 0.0), 6.0, p.red);
         } else if ide.bookmarks.iter().any(|b| b.1 == *l && b.0 == ed.path) {
             icons::mono(ui.painter(), "bookmark", c - vec2(5.0, 0.0), 14.0, p.link);
-        } else if on_line && can_debug && over.is_some_and(|q| q.x < fold_x - 8.0) {
+        } else if on_line && !on_mark && can_debug && over.is_some_and(|q| q.x < fold_x - 8.0) {
             ui.painter()
                 .circle_filled(c - vec2(5.0, 0.0), 6.0, p.red.gamma_multiply(0.4));
         } else if ide.settings.line_numbers {
@@ -1074,7 +1140,13 @@ fn gutter_marks(
                 color,
             );
         }
-        if line.start == 0 && on_line && r.clicked() && over.is_some_and(|q| q.x < fold_x - 8.0) && can_debug {
+        if line.start == 0
+            && on_line
+            && !on_mark
+            && r.clicked()
+            && over.is_some_and(|q| q.x < fold_x - 8.0)
+            && can_debug
+        {
             ide.debug.toggle(&ed.path, *l);
         }
     }
@@ -2042,6 +2114,38 @@ fn find_bar(ui: &mut Ui, ed: &mut Editor, ide: &mut Ide, bar: Rect) {
         ed.find.open = false;
         ide.focus_editor = true;
     }
+}
+
+/// Whether the editor's file is one of tests a plugin runs: asked once, by its name.
+fn testable(ide: &Ide, ed: &mut Editor) -> bool {
+    if let Some(t) = ed.testable {
+        return t;
+    }
+    let t = ide
+        .project
+        .as_ref()
+        .zip(ide.runs.for_file(&ed.path, ide))
+        .is_some_and(|(p, c)| ide.registry.run_type(&c.kind).is_some_and(|k| k.tests(&c, p)));
+    ed.testable = Some(t);
+    t
+}
+
+/// The tests written in the file, found again when it changed.
+fn test_marks(ide: &Ide, ed: &mut Editor) {
+    let version = ed.buffer.version();
+    if ed.test_marks.as_ref().is_some_and(|t| t.0 == version) {
+        return;
+    }
+    let Some(project) = ide.project.as_ref() else { return };
+    let text = ed.buffer.rope().to_string();
+    let marks = ide
+        .registry
+        .run_types
+        .iter()
+        .map(|k| k.tests_in(project, &ed.path, &text))
+        .find(|m| !m.is_empty())
+        .unwrap_or_default();
+    ed.test_marks = Some((version, marks));
 }
 
 #[cfg(test)]

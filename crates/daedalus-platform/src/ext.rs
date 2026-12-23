@@ -236,6 +236,79 @@ pub trait RunType: Send + Sync {
     fn debug(&self, _config: &RunConfig, _project: &Project, _env: &Env) -> Option<Result<DebugLaunch, String>> {
         None
     }
+    /// Whether its runs are tests whose results it can read: they show in the Tests
+    /// window, not in Run.
+    fn tests(&self, _config: &RunConfig, _project: &Project) -> bool {
+        false
+    }
+    /// The results of a run of `config` that has ended: `None` when it wrote none.
+    fn report(&self, _config: &RunConfig, _project: &Project, _env: &Env) -> Option<Result<TestReport, String>> {
+        None
+    }
+    /// The tests a file holds, for the run marks beside them.
+    fn tests_in(&self, _project: &Project, _file: &Path, _text: &str) -> Vec<TestMark> {
+        Vec::new()
+    }
+    /// A configuration that runs only these tests (or the groups they are in).
+    fn only(&self, _config: &RunConfig, _project: &Project, _tests: &[TestPick]) -> Option<RunConfig> {
+        None
+    }
+}
+
+/// How a test ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Passed,
+    Failed,
+    Skipped,
+}
+
+/// One test of a run.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TestCase {
+    /// The file it is in.
+    pub file: PathBuf,
+    /// The groups it is in, the outer first.
+    pub groups: Vec<String>,
+    pub name: String,
+    /// Where it is written, from 0.
+    pub line: Option<usize>,
+    pub outcome: Outcome,
+    pub millis: Option<f64>,
+    /// Why it failed, as the tool said it.
+    pub message: String,
+    /// The line in the project where it failed, from 0.
+    pub failed_at: Option<(PathBuf, usize)>,
+}
+
+/// What a run of tests found.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TestReport {
+    pub cases: Vec<TestCase>,
+    /// Files that could not be run at all, and why (no file: the run itself).
+    pub errors: Vec<(Option<PathBuf>, String)>,
+}
+
+/// A test or a group of tests written in a file, for the mark beside it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TestMark {
+    /// From 0.
+    pub line: usize,
+    /// The groups it is in, the outer first.
+    pub groups: Vec<String>,
+    pub name: String,
+    pub group: bool,
+}
+
+/// A test (or a group) to run by itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TestPick {
+    pub file: PathBuf,
+    pub groups: Vec<String>,
+    pub name: String,
+    /// From 0.
+    pub line: Option<usize>,
+    pub group: bool,
 }
 
 /// A program waiting for a debugger, and who talks to it.
