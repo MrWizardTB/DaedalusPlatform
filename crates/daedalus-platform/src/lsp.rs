@@ -331,6 +331,7 @@ fn capabilities() -> Value {
             "definition": {"linkSupport": true}, "references": {}, "rename": {"prepareSupport": false},
             "typeDefinition": {"linkSupport": true}, "implementation": {"linkSupport": true},
             "formatting": {}, "rangeFormatting": {}, "inlayHint": {}, "diagnostic": {}, "colorProvider": {},
+            "linkedEditingRange": {},
             "codeAction": {
                 "codeActionLiteralSupport": {"codeActionKind": {"valueSet": ["quickfix", "refactor", "source"]}},
                 "resolveSupport": {"properties": ["edit"]}, "dataSupport": true,

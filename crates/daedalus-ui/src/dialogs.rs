@@ -2453,7 +2453,7 @@ fn pages(ide: &Ide) -> Vec<Page> {
         page(
             "Editor",
             "General",
-            "line numbers indentation guides whitespace spaces tabs soft wrap sticky lines first line function scrolling inlay hints types \
+            "line numbers indentation guides whitespace spaces tabs problems errors warnings line end error lens soft wrap sticky lines first line function scrolling inlay hints types \
              parameter names git blame who wrote author",
             Kind::Editor,
         ),
@@ -3249,6 +3249,11 @@ fn editor(ui: &mut Ui, ide: &mut Ide) {
     check(ui, &mut s.line_numbers, "Line numbers");
     check(ui, &mut s.indent_guides, "Lines that show the indentation");
     check(ui, &mut s.show_whitespace, "Show spaces and tabs");
+    check(
+        ui,
+        &mut s.problems_at_line_end,
+        "Show a line's error or warning after its end",
+    );
     check(
         ui,
         &mut s.soft_wrap,

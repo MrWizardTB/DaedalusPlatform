@@ -132,6 +132,11 @@ impl Buffer {
     }
 
     /// The changes since the last call, for an incremental parser.
+    /// The changes since they were last taken.
+    pub fn changes(&self) -> &[Change] {
+        &self.changes
+    }
+
     pub fn take_changes(&mut self) -> Vec<Change> {
         std::mem::take(&mut self.changes)
     }

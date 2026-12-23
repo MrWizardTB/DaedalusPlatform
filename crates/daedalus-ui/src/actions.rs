@@ -399,6 +399,16 @@ pub fn all() -> Vec<Action> {
             i.settings.show_whitespace = !i.settings.show_whitespace;
             i.save_settings();
         }),
+        a(
+            "problems-at-line-end",
+            "Show or Hide Problems at Line End",
+            "View",
+            "",
+            |i| {
+                i.settings.problems_at_line_end = !i.settings.problems_at_line_end;
+                i.save_settings();
+            },
+        ),
         a("split-right", "Split Right", "View", "", |i| i.split(false)).when(|i| !i.tabs.is_empty()),
         a("split-down", "Split Down", "View", "", |i| i.split(true)).when(|i| !i.tabs.is_empty()),
         a(

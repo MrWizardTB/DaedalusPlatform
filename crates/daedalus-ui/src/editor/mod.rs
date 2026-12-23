@@ -102,6 +102,11 @@ pub struct Editor {
     pub hints_of: u64,
     pub colors: Vec<lsp::ColorAt>,
     pub colors_for: Option<u64>,
+    /// Places that change together (a tag's name and its closing tag's), in letters,
+    /// for a version of the text; typing in one writes the same in the others.
+    pub linked: Option<(u64, Vec<Range<usize>>)>,
+    /// The version and caret the places were last asked for.
+    pub linked_for: Option<(u64, usize)>,
     /// The plugins' colour finders, set before lines are laid out: a line whose
     /// colour has a swatch in the gutter needs no box beside the colour too.
     pub color_finders: Vec<crate::ext::ColorFinder>,
@@ -306,6 +311,8 @@ impl Editor {
             hints_of: 0,
             colors: Vec::new(),
             colors_for: None,
+            linked: None,
+            linked_for: None,
             color_finders: Vec::new(),
             blame: None,
             find: Find::default(),
@@ -360,12 +367,51 @@ impl Editor {
     /// Runs an editing command, then lets everything else follow the text.
     pub fn edit(&mut self, syntaxes: &Syntaxes, f: impl FnOnce(&mut Buffer, &mut Carets, &Rules)) {
         let before = self.buffer.version();
+        let letters = self.buffer.rope().len_chars();
         f(&mut self.buffer, &mut self.carets, &self.rules);
         if self.buffer.version() != before {
+            self.linked = self.mirror(before, letters);
             self.follow(syntaxes);
         }
         self.grown.clear();
         self.show_caret();
+    }
+
+    /// After an edit inside one of the linked places, the same name in the others; gives
+    /// the places as they are now, or `None` when the edit was not inside one.
+    fn mirror(&mut self, before: u64, letters: usize) -> Option<(u64, Vec<Range<usize>>)> {
+        let (version, places) = self.linked.take()?;
+        if version != before || self.carets.iter().count() > 1 {
+            return None;
+        }
+        let [c] = self.buffer.changes() else { return None };
+        let rope = self.buffer.rope();
+        let start = rope.byte_to_char(c.start_byte);
+        let new_end = rope.byte_to_char(c.new_end_byte);
+        let by = rope.len_chars() as isize - letters as isize;
+        let old_end = (new_end as isize - by) as usize;
+        let i = places.iter().position(|r| r.start <= start && old_end <= r.end)?;
+        let end = (places[i].end as isize + by).max(places[i].start as isize) as usize;
+        let name = self.buffer.slice(places[i].start..end);
+        if !linkable(&name) {
+            return None;
+        }
+        // The others where they are now: those after the edit moved with it.
+        let edits = places
+            .iter()
+            .enumerate()
+            .filter(|(j, _)| *j != i)
+            .map(|(_, r)| {
+                let r = if r.start >= places[i].end {
+                    (r.start as isize + by) as usize..(r.end as isize + by) as usize
+                } else {
+                    r.clone()
+                };
+                Edit::new(r, name.clone())
+            })
+            .collect();
+        self.buffer.apply(edits, &mut self.carets, EditKind::Typing);
+        Some((self.buffer.version(), renamed(&places, name.chars().count())))
     }
 
     /// Moves carets: no change of the text.
@@ -828,8 +874,34 @@ impl Editor {
     }
 }
 
+/// A name that may be written in every linked place: no blanks or markup signs.
+fn linkable(name: &str) -> bool {
+    !name.chars().any(|c| c.is_whitespace() || "<>/=\"'{}".contains(c))
+}
+
+/// The places after each was given a name `len` letters long.
+fn renamed(places: &[Range<usize>], len: usize) -> Vec<Range<usize>> {
+    let mut by = 0isize;
+    places
+        .iter()
+        .map(|r| {
+            let start = (r.start as isize + by) as usize;
+            by += len as isize - r.len() as isize;
+            start..start + len
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn linked_places_move_with_their_new_names() {
+        // <div>…</div>: "div" at 1..4 and 12..15, renamed "section".
+        assert_eq!(super::renamed(&[1..4, 12..15], 7), vec![1..8, 16..23]);
+        assert!(super::linkable("my-element"));
+        assert!(!super::linkable("div class"));
+        assert!(!super::linkable("a>"));
+    }
     use super::*;
 
     fn editor(text: &str) -> (Editor, Syntaxes) {

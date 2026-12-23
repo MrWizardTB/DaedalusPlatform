@@ -381,8 +381,14 @@ fn text_area(ui: &mut Ui, ed: &mut Editor, ide: &mut Ide, body: Rect) {
         whitespace(&painter, ed, &rows, left, m.row, cw);
     }
     squiggles(&painter, ed, &rows, left, m.row);
+    let told = if ide.settings.problems_at_line_end {
+        line_end_problems(&painter, ed, &rows, left, m.row, cw, body.right() - 24.0, size)
+    } else {
+        Vec::new()
+    };
     if ide.settings.line_authors
         && !main.has_selection()
+        && !told.contains(&caret_line)
         && let (Some(b), Some((_, line))) = (ed.author(), rows.iter().find(|r| r.0 == caret_line && r.1.last))
     {
         let words = format!("{}, {}  ·  {}", b.author, git::ago(b.time), b.summary);
@@ -901,6 +907,50 @@ fn guides(painter: &egui::Painter, ed: &Editor, rows: &[(usize, Line)], left: f3
             painter.vline(x, line.y..=line.y + row, Stroke::new(1.0, theme::p().guide));
         }
     }
+}
+
+/// The worst error or warning of each line, written in its colour after the line's
+/// end, as far as there is room. Gives the lines it wrote on.
+#[allow(clippy::too_many_arguments)]
+fn line_end_problems(
+    painter: &egui::Painter,
+    ed: &Editor,
+    rows: &[(usize, Line)],
+    left: f32,
+    row: f32,
+    cw: f32,
+    right: f32,
+    size: f32,
+) -> Vec<usize> {
+    let mut worst: std::collections::HashMap<usize, &daedalus_platform::lsp::Diagnostic> =
+        std::collections::HashMap::new();
+    for d in ed.all_problems().filter(|d| d.severity <= Severity::Warning) {
+        let l = d.range.start.line;
+        if worst.get(&l).is_none_or(|w| d.severity < w.severity) {
+            worst.insert(l, d);
+        }
+    }
+    let mut told = Vec::new();
+    for (l, line) in rows.iter().filter(|r| r.1.last) {
+        let Some(d) = worst.get(l) else { continue };
+        let x = left + line.width() + cw * 4.0;
+        let room = right - x;
+        if room < cw * 8.0 {
+            continue;
+        }
+        let words = d.message.lines().next().unwrap_or_default();
+        widgets::text(
+            painter,
+            pos2(x, line.y + row / 2.0),
+            Align2::LEFT_CENTER,
+            words,
+            theme::ui(size - 1.0),
+            code::color(d.severity).gamma_multiply(0.8),
+            room,
+        );
+        told.push(*l);
+    }
+    told
 }
 
 fn squiggles(painter: &egui::Painter, ed: &Editor, rows: &[(usize, Line)], left: f32, row: f32) {

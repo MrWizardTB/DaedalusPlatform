@@ -64,6 +64,11 @@ enum Ask {
         path: PathBuf,
         version: u64,
     },
+    Linked {
+        path: PathBuf,
+        version: u64,
+        head: usize,
+    },
     Symbols {
         name: String,
     },
@@ -254,6 +259,7 @@ pub fn tick(ide: &mut Ide) {
     }
     hints(ide);
     colors(ide);
+    linked(ide);
 }
 
 fn sync(ide: &mut Ide, i: usize, path: &Path, language: &str) {
@@ -603,6 +609,23 @@ fn answer(ide: &mut Ide, i: usize, why: Ask, result: Result<Value, String>) {
                 && let Some(e) = ide.editor_of(&path)
             {
                 e.problems.insert(id, lsp::diagnostics(&v));
+            }
+        }
+        Ask::Linked { path, version, head } => {
+            if let Some(e) = ide.editor_of(&path).filter(|e| e.buffer.version() == version) {
+                let mut places: Vec<std::ops::Range<usize>> = v["ranges"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|r| {
+                        let r = lsp::read_range(r);
+                        r.start.at(&e.buffer)..r.end.at(&e.buffer)
+                    })
+                    .collect();
+                places.sort_by_key(|r| r.start);
+                if places.len() > 1 && places.iter().any(|r| r.start <= head && head <= r.end) {
+                    e.linked = Some((version, places));
+                }
             }
         }
         Ask::Colors { path, version } => {
@@ -1402,6 +1425,51 @@ fn hints(ide: &mut Ide) {
         && let Some(e) = ide.editor_mut()
     {
         e.hints_for = Some((version, block));
+    }
+}
+
+/// The places that change with the word at the caret (a tag's name and its closing
+/// tag's), asked of the language server as the caret moves.
+fn linked(ide: &mut Ide) {
+    let Some(e) = ide.editor_mut() else { return };
+    let (path, version) = (e.path.clone(), e.buffer.version());
+    let c = e.carets.primary();
+    if e.carets.iter().count() > 1 || e.linked_for == Some((version, c.head)) {
+        return;
+    }
+    let head = c.head;
+    // Still in a place known for this text (as one types in it): nothing to ask.
+    if let Some((v, places)) = &e.linked
+        && *v == version
+        && places.iter().any(|r| r.start <= head && head <= r.end)
+    {
+        e.linked_for = Some((version, head));
+        return;
+    }
+    e.linked = None;
+    let place = lsp::place(&path, Pos::of(&e.buffer, head));
+    let known = ide
+        .code
+        .servers
+        .iter()
+        .any(|s| s.open.get(&path) == Some(&(version + 1)));
+    if !known {
+        return;
+    }
+    let why = Ask::Linked {
+        path: path.clone(),
+        version,
+        head,
+    };
+    ide.code.ask(
+        &path,
+        "linkedEditingRangeProvider",
+        "textDocument/linkedEditingRange",
+        place,
+        why,
+    );
+    if let Some(e) = ide.editor_mut() {
+        e.linked_for = Some((version, head));
     }
 }
 

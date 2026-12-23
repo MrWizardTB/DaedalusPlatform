@@ -45,6 +45,8 @@ pub struct Settings {
     pub soft_wrap: bool,
     /// Spaces and tabs shown as dots and arrows.
     pub show_whitespace: bool,
+    /// A line's worst error or warning written after its end.
+    pub problems_at_line_end: bool,
     pub line_numbers: bool,
     pub indent_guides: bool,
     /// The first lines of the blocks the screen is in stay at its top.
@@ -94,6 +96,7 @@ impl Default for Settings {
             ligatures: false,
             soft_wrap: false,
             show_whitespace: false,
+            problems_at_line_end: true,
             line_numbers: true,
             indent_guides: true,
             sticky_lines: true,
