@@ -37,9 +37,38 @@ them in `register`:
 | Themes and icon packs | `core.themes`, `core.icon_packs` |
 | Tool windows, actions, settings pages | `windows`, `actions`, `settings` |
 | Completions and previews of its own | `completers`, `previews` |
+| Work at every frame (keep in step with what is open) | `ticks` |
+| Keys before the editor gets them, and drawing at the caret | `editor_hooks` |
+| Colours written in code: a swatch in the gutter and a picker | `colors` (`ColorFinder`) |
+| The picture a place names, shown on hover | `pictures` (`PictureFinder`) |
+| Its logo, kind and credits in the Plugins window and About | `Plugin::logo`, `category`, `credits` |
+
+A plugin keeps its own state for each window in `Ide::part::<T>()`. Problems it
+finds go in an editor's `problems` under its own name; a problem's `raw` may
+carry `daedalusFixes`, code actions with an edit, which Show Fixes lists and
+applies with no language server (the Web plugin's `npm.rs` does this for newer
+packages).
 
 A generator also says which file shows that it made the project
 (`Generator::made`, such as `package.json`): Git starts once that file is there.
+
+## Daedalus AI
+
+`crates/daedalus-ai` is a plugin like any other, kept beside the core so every
+edition can choose it. The core never depends on it: a test checks that the
+manifests of the core crates and of `editions/plain` name no model crate. To
+add it to an edition:
+
+1. Depend on `daedalus-ai` in the edition's `app`.
+2. First thing in `main`: `if daedalus_ai::helper::main(&args) { return; }`.
+   The edition's own program is the helper that holds the model, started with
+   `--daedalus-ai-helper`, so it must answer that before anything else.
+3. List `Box::new(daedalus_ai::DaedalusAi)` in the edition's plugins.
+4. Ship `crates/daedalus-ai/NOTICE.txt` with the package's licences (see
+   `DaedalusWeb/packaging/linux`).
+
+The model is downloaded once, on request, into the user's data folder, and is
+shared by every Daedalus IDE on the computer.
 
 ## Steps
 
