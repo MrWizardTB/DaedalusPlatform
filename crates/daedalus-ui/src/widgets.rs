@@ -568,6 +568,9 @@ pub fn dropdown(ui: &mut Ui, id: Id, now: &str, items: &[String], width: f32) ->
                     let on = item == now;
                     if menu_item(ui, if on { "check" } else { "" }, item, "", true).clicked() {
                         picked = Some(i);
+                        // A click closes the list by itself; Enter on a focused item
+                        // does not, and the next click would only close it.
+                        ui.close();
                     }
                 }
             });
@@ -843,6 +846,7 @@ pub fn dropdown_find(ui: &mut Ui, id: Id, now: &str, items: &[(String, &str)], w
                     }
                     if menu_item(ui, if name == now { "check" } else { "" }, name, note, true).clicked() {
                         picked = Some(i);
+                        ui.close();
                     }
                 }
                 if n == 0 {

@@ -416,20 +416,16 @@ fn no_model(ui: &mut Ui, ide: &mut Ide, m: &'static Model) {
             .wrap(),
         );
         ui.add_space(10.0);
+        if widgets::button(ui, "Open Daedalus AI Settings", widgets::Look::Main).clicked() {
+            ide.dialogs
+                .push(Box::new(daedalus_ui::dialogs::Settings::page(model::NAME)));
+        }
+        // Another model here answers too, if less well: offered, not urged.
         if let Some(o) = other
-            && widgets::button(ui, &format!("Use {}", o.name), widgets::Look::Main).clicked()
+            && widgets::button(ui, &format!("Use {} Instead", o.name), widgets::Look::Plain).clicked()
         {
             ide.settings.plugin.insert(MODEL.into(), o.id.into());
             ide.save_settings();
-        }
-        let look = if other.is_some() {
-            widgets::Look::Plain
-        } else {
-            widgets::Look::Main
-        };
-        if widgets::button(ui, "Open Daedalus AI Settings", look).clicked() {
-            ide.dialogs
-                .push(Box::new(daedalus_ui::dialogs::Settings::page(model::NAME)));
         }
     });
 }
@@ -629,8 +625,9 @@ fn insert(ide: &mut Ide, code: &str) {
         let (line, col) = b.line_col(r.start);
         let before = b.line_text(line).chars().take(col).collect::<String>();
         // At the start of a line, the code becomes lines of its own, indented as the
-        // code above it; elsewhere it goes in as it is.
-        let code = if before.trim().is_empty() {
+        // code above it; elsewhere, or over a selection that ends inside a line, it goes
+        // in as it is.
+        let code = if takes_lines(&before, r.is_empty(), b.line_col(r.end).1) {
             let indent = (0..line)
                 .rev()
                 .map(|l| b.line_text(l))
@@ -645,6 +642,12 @@ fn insert(ide: &mut Ide, code: &str) {
         b.apply(vec![Edit::new(r, code)], c, EditKind::Other);
         b.break_undo();
     });
+}
+
+/// Whether code put in becomes lines of its own: only blanks before the caret, and no
+/// selection, or one that ends at the start of a line (whole lines).
+fn takes_lines(before: &str, nothing_selected: bool, end_col: usize) -> bool {
+    before.trim().is_empty() && (nothing_selected || end_col == 0)
 }
 
 /// Code put in at the start of a line (after `before`, only blanks): each line
@@ -873,6 +876,14 @@ fn segments(text: &str) -> Vec<Seg<'_>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_whole_lines_take_lines() {
+        assert!(takes_lines("  ", true, 2));
+        assert!(takes_lines("", false, 0), "whole lines selected");
+        assert!(!takes_lines("", false, 7), "a selection that ends inside a line");
+        assert!(!takes_lines("let x = ", true, 8), "after code on the line");
+    }
 
     #[test]
     fn code_at_a_line_start_is_lines_of_its_own() {
