@@ -269,16 +269,23 @@ pub fn run(ide: &mut Ide, picks: Vec<TestPick>) {
     let mut picks = picks;
     for pick in picks.iter_mut().filter(|p| !p.group) {
         let open = ide.tabs.iter().find_map(|t| match &t.content {
-            crate::ide::Content::Editor(e) if e.path == pick.file => Some(e.buffer.rope().to_string()),
+            crate::ide::Content::Editor(e) if e.path == pick.file => Some((
+                e.buffer.rope().to_string(),
+                ide.tests.fresh(&e.path, e.buffer.version(), e.buffer.is_dirty()),
+            )),
             _ => None,
         });
-        let text = open.unwrap_or_else(|| std::fs::read_to_string(&pick.file).unwrap_or_default());
-        if let Some(m) = kind
+        let (text, fresh) = open.unwrap_or_else(|| (std::fs::read_to_string(&pick.file).unwrap_or_default(), true));
+        let found = kind
             .tests_in(&project, &pick.file, &text)
             .into_iter()
-            .find(|m| !m.group && m.groups == pick.groups && m.name == pick.name)
-        {
-            pick.line = Some(m.line);
+            .find(|m| !m.group && m.groups == pick.groups && m.name == pick.name);
+        match found {
+            Some(m) => pick.line = Some(m.line),
+            // Not found by its name (filled in at run time) and the file changed since:
+            // its old line may hold another test now, so it runs by its name only.
+            None if !fresh => pick.line = None,
+            None => {}
         }
     }
     match kind.only(&base, &project, &picks) {
