@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use daedalus_platform::env::Env;
 use daedalus_platform::ext::{Launch, ServerSpec};
 use daedalus_platform::plugins::{self, install};
-use egui::{Align2, Id, RichText, ScrollArea, Sense, Ui, pos2, vec2};
+use egui::{Align2, Color32, Id, Rect, RichText, ScrollArea, Sense, Ui, pos2, vec2};
 
 use crate::dialogs::{Confirm, Folder};
 use crate::ext::{Dialog, Extensions, Plugin};
@@ -31,6 +31,10 @@ pub struct PluginInfo {
     pub folder: Option<PathBuf>,
     /// It was on when the IDE started.
     pub loaded: bool,
+    pub logo: Option<&'static [u8]>,
+    pub category: &'static str,
+    /// The names of its pages in the settings.
+    pub settings: Vec<&'static str>,
     pub languages: Vec<&'static str>,
     pub servers: Vec<ServerInfo>,
     /// Id and title.
@@ -81,6 +85,9 @@ impl PluginInfo {
             author: plugin.author().to_string(),
             folder: plugin.folder().map(Path::to_path_buf),
             loaded,
+            logo: plugin.logo(),
+            category: plugin.category(),
+            settings: x.settings.iter().map(|s| s.name).collect(),
             languages: x.core.languages.iter().map(|l| l.name).collect(),
             servers: x.core.servers.iter().map(ServerInfo::of).collect(),
             windows: x.windows.iter().map(|w| (w.id(), w.title())).collect(),
@@ -94,6 +101,36 @@ impl PluginInfo {
 
     pub fn installed(&self) -> bool {
         self.folder.is_some()
+    }
+}
+
+/// A plugin's logo: its own picture, or the first letters of its name on a colour.
+/// A plugin that is off is shown faded.
+pub fn logo(ui: &Ui, info: &PluginInfo, rect: Rect, on: bool) {
+    let p = ui.painter();
+    let px = (rect.width() * p.pixels_per_point()).round() as u32;
+    let own = || {
+        let file = info.folder.as_ref()?.join("logo.svg");
+        icons::file_texture(ui.ctx(), &file, px)
+    };
+    if let Some(svg) = info.logo {
+        icons::draw(p, info.id, svg, rect, None);
+    } else if let Some(t) = own() {
+        p.image(
+            t.id(),
+            rect,
+            Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+            Color32::WHITE,
+        );
+    } else {
+        crate::shell::badge(p, rect, info.name);
+    }
+    if !on {
+        p.rect_filled(
+            rect.expand(0.5),
+            rect.width() * 0.22,
+            theme::p().popup.gamma_multiply(0.6),
+        );
     }
 }
 
@@ -444,13 +481,29 @@ fn list(ui: &mut Ui, ide: &mut Ide, v: &mut View, height: f32) {
         .auto_shrink([false, false])
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 1.0;
-            for (title, installed) in [("Built-in", false), ("Installed", true)] {
+            // Those that come with the IDE by kind, in the order the edition lists them;
+            // then those installed from disk.
+            let mut kinds: Vec<&'static str> = Vec::new();
+            for i in ide.plugins.iter().filter(|i| !i.installed()) {
+                if !kinds.contains(&i.category) {
+                    kinds.push(i.category);
+                }
+            }
+            let groups = kinds
+                .into_iter()
+                .map(|k| (k, Some(k)))
+                .chain([("Installed from Disk", None)]);
+            for (title, kind) in groups {
+                let installed = kind.is_none();
                 let group: Vec<PluginInfo> = ide
                     .plugins
                     .iter()
-                    .filter(|i| i.installed() == installed && fits(i))
+                    .filter(|i| i.installed() == installed && kind.is_none_or(|k| i.category == k) && fits(i))
                     .cloned()
                     .collect();
+                if !installed && group.is_empty() {
+                    continue;
+                }
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     ui.add_space(8.0);
@@ -464,15 +517,12 @@ fn list(ui: &mut Ui, ide: &mut Ide, v: &mut View, height: f32) {
                 };
                 for (_, name, version) in &added {
                     let (r, _) = row(ui, 44.0, false, name);
-                    icons::mono(
-                        ui.painter(),
-                        "plugin",
-                        pos2(r.left() + 24.0, r.center().y),
-                        18.0,
-                        p.faint,
-                    );
+                    let tile = Rect::from_center_size(pos2(r.left() + 24.0, r.center().y), vec2(28.0, 28.0));
+                    crate::shell::badge(ui.painter(), tile, name);
+                    ui.painter()
+                        .rect_filled(tile.expand(0.5), 6.0, theme::p().popup.gamma_multiply(0.6));
                     ui.painter().text(
-                        pos2(r.left() + 44.0, r.center().y - 8.0),
+                        pos2(r.left() + 48.0, r.center().y - 8.0),
                         Align2::LEFT_CENTER,
                         name,
                         theme::medium(13.0),
@@ -502,15 +552,16 @@ fn list(ui: &mut Ui, ide: &mut Ide, v: &mut View, height: f32) {
                     let on = enabled(ide, info.id);
                     let (r, resp) = row(ui, 44.0, v.chosen == Some(info.id), info.name);
                     let tint = if on { p.dim } else { p.faint };
-                    icons::mono(ui.painter(), "plugin", pos2(r.left() + 24.0, r.center().y), 18.0, tint);
+                    let tile = Rect::from_center_size(pos2(r.left() + 24.0, r.center().y), vec2(28.0, 28.0));
+                    logo(ui, &info, tile, on);
                     widgets::text(
                         ui.painter(),
-                        pos2(r.left() + 44.0, r.center().y - 8.0),
+                        pos2(r.left() + 48.0, r.center().y - 8.0),
                         Align2::LEFT_CENTER,
                         info.name,
                         theme::medium(13.0),
                         if on { p.text } else { p.dim },
-                        r.width() - 56.0,
+                        r.width() - 60.0,
                     );
                     let gone = ide.plugins_removed.iter().any(|r| r == info.id);
                     let second = match (&info.version, on) {
@@ -520,7 +571,7 @@ fn list(ui: &mut Ui, ide: &mut Ide, v: &mut View, height: f32) {
                         (None, true) => "Enabled".to_string(),
                     };
                     ui.painter().text(
-                        pos2(r.left() + 44.0, r.center().y + 9.0),
+                        pos2(r.left() + 48.0, r.center().y + 9.0),
                         Align2::LEFT_CENTER,
                         second,
                         theme::ui(12.0),
@@ -540,7 +591,17 @@ fn list(ui: &mut Ui, ide: &mut Ide, v: &mut View, height: f32) {
 fn details(ui: &mut Ui, ide: &mut Ide, info: &PluginInfo, found: &[(&'static str, Found)]) -> bool {
     let p = theme::p();
     let mut close = false;
-    ui.label(RichText::new(info.name).font(theme::semibold(17.0)).color(p.text));
+    let on = enabled(ide, info.id);
+    // The logo beside its name and where it comes from, as the Marketplace shows them.
+    let top = ui.cursor().min;
+    let tile = Rect::from_min_size(top, vec2(44.0, 44.0));
+    ui.allocate_rect(tile, Sense::hover());
+    logo(ui, info, tile, on);
+    let mut header = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_max(
+        top + vec2(56.0, 0.0),
+        pos2(ui.max_rect().right(), top.y + 44.0),
+    )));
+    header.label(RichText::new(info.name).font(theme::semibold(17.0)).color(p.text));
     let by = if info.author.is_empty() {
         String::new()
     } else {
@@ -550,9 +611,8 @@ fn details(ui: &mut Ui, ide: &mut Ide, info: &PluginInfo, found: &[(&'static str
         (Some(ver), Some(_)) => format!("Version {ver}, installed from disk{by}"),
         _ => format!("Version {}, comes with {}", ide.version, ide.name),
     };
-    ui.label(RichText::new(origin).font(theme::ui(12.0)).color(p.faint));
-    ui.add_space(8.0);
-    let on = enabled(ide, info.id);
+    header.label(RichText::new(origin).font(theme::ui(12.0)).color(p.faint));
+    ui.add_space(10.0);
     let gone = ide.plugins_removed.iter().any(|r| r == info.id);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
@@ -652,6 +712,23 @@ fn details(ui: &mut Ui, ide: &mut Ide, info: &PluginInfo, found: &[(&'static str
                     }
                 });
                 ui.label(RichText::new(*title).color(if can { p.text } else { p.dim }));
+            });
+        }
+    }
+    if !info.settings.is_empty() {
+        heading(ui, "Settings");
+        for name in &info.settings {
+            ui.horizontal(|ui| {
+                ui.add_enabled_ui(info.loaded, |ui| {
+                    if widgets::icon_button(ui, "settings", &format!("Open {name} in the settings"), false).clicked() {
+                        let name = *name;
+                        ide.jobs
+                            .post()
+                            .send(move |ide| ide.dialogs.push(Box::new(crate::dialogs::Settings::page(name))));
+                        close = true;
+                    }
+                });
+                ui.label(RichText::new(*name).color(if info.loaded { p.text } else { p.dim }));
             });
         }
     }

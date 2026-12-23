@@ -27,6 +27,15 @@ pub trait Plugin {
     fn folder(&self) -> Option<&Path> {
         None
     }
+    /// Its logo, an SVG. Without one, an installed plugin's `logo.svg` is shown, or the
+    /// first letters of its name.
+    fn logo(&self) -> Option<&'static [u8]> {
+        None
+    }
+    /// What kind of plugin it is: the Plugins window lists them by kind.
+    fn category(&self) -> &'static str {
+        "Other Tools"
+    }
 }
 
 #[derive(Default)]

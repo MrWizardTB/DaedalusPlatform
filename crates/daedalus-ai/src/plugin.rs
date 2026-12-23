@@ -36,6 +36,12 @@ impl Plugin for DaedalusAi {
     fn description(&self) -> &'static str {
         "Writes a comment for your code and code for your comment, with a small model that runs on this computer only."
     }
+    fn logo(&self) -> Option<&'static [u8]> {
+        Some(include_bytes!("../logo.svg"))
+    }
+    fn category(&self) -> &'static str {
+        "AI"
+    }
     fn register(&self, to: &mut Extensions) {
         to.actions.push(
             Action::new(
@@ -516,8 +522,15 @@ fn settings_page(ui: &mut Ui, ide: &mut Ide) {
     let mb = model::download_size() as f64 / 1_000_000.0;
     let small = |t: String| RichText::new(t).color(p.dim).font(theme::ui(12.0));
     if let Some(d) = ide.part::<Ai>().download.clone() {
-        ui.label(format!("Downloading… {:.0} %", d.part() * 100.0));
-        ui.add(egui::ProgressBar::new(d.part()).desired_width(320.0));
+        let done = d.done.load(Ordering::Relaxed) as f64 / 1_000_000.0;
+        ui.label(format!("Downloading… {done:.0} of {mb:.0} MB"));
+        // Thin, in the theme's colours, as the IDE's other progress is drawn.
+        let (r, _) = ui.allocate_exact_size(vec2(320.0, 4.0), egui::Sense::hover());
+        ui.painter().rect_filled(r, 2.0, p.line);
+        let mut full = r;
+        full.set_width((r.width() * d.part()).max(4.0));
+        ui.painter().rect_filled(full, 2.0, p.accent);
+        ui.add_space(6.0);
         if widgets::button(ui, "Stop", widgets::Look::Plain).clicked() {
             d.cancel();
         }
