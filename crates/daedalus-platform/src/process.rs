@@ -151,6 +151,26 @@ pub fn output_of(
     input: Option<String>,
     limit: Duration,
 ) -> Result<String, String> {
+    let ran = outputs(env, launch, dir, input, limit)?;
+    match ran {
+        Ran { ok: true, out, .. } => Ok(out),
+        Ran { out, err, .. } if err.trim().is_empty() => Err(out),
+        Ran { err, .. } => Err(err),
+    }
+}
+
+/// What a program wrote, on its output and its errors apart, and whether it ended well.
+/// For programs whose exit code is an answer, not a failure (`npm outdated` ends with 1
+/// when something is outdated, and may still write notices on its errors).
+pub struct Ran {
+    pub ok: bool,
+    pub out: String,
+    pub err: String,
+}
+
+/// Runs a program as [`output_of`] does, and keeps both of what it wrote whatever its
+/// exit code. Err only when it did not start or could not be waited for.
+pub fn outputs(env: &Env, launch: &Launch, dir: &Path, input: Option<String>, limit: Duration) -> Result<Ran, String> {
     let mut c = command(env, launch, dir);
     if input.is_some() {
         c.stdin(Stdio::piped());
@@ -194,12 +214,11 @@ pub fn output_of(
     }
     let out = String::from_utf8_lossy(&out).into_owned();
     let err = errors.join().unwrap_or_default();
-    match status {
-        Ok(s) if s.success() => Ok(out),
-        Ok(_) if err.trim().is_empty() => Err(out),
-        Ok(_) => Err(err),
-        Err(e) => Err(e),
-    }
+    status.map(|s| Ran {
+        ok: s.success(),
+        out,
+        err,
+    })
 }
 
 /// A program that is spoken to, one line for each message.

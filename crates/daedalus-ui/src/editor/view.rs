@@ -724,12 +724,20 @@ fn line(ui: &Ui, ed: &Editor, l: usize, y: f32, m: &Metrics, starts: &[usize], i
         let label: String = h.label.trim().chars().take(40).collect();
         hints.push((byte, format!(" {label} "), p.dim));
     }
-    // The gutter shows this line's colour and opens the picker: no box here too.
+    // The gutter shows the line's first colour and opens the picker: that one needs no
+    // box beside it too. The others on the line keep theirs.
     let lang = ed.language_at(rope.line_to_char(l));
-    let in_gutter = lang.is_some_and(|lang| ed.color_finders.iter().any(|f| !(f.find)(lang.id, &text).is_empty()));
-    for c in ed.colors.iter().filter(|c| c.pos.line == l && !in_gutter) {
+    let in_gutter = lang.and_then(|lang| {
+        ed.color_finders
+            .iter()
+            .find_map(|f| (f.find)(lang.id, &text).into_iter().next().map(|found| found.0))
+    });
+    for c in ed.colors.iter().filter(|c| c.pos.line == l) {
         let col = c.pos.at(&ed.buffer) - rope.line_to_char(l);
         let byte = text.char_indices().nth(col).map_or(text.len(), |c| c.0);
+        if in_gutter.as_ref().is_some_and(|r| r.contains(&byte)) {
+            continue;
+        }
         let [r, g, b, a] = c.rgba;
         // On the ground of the editor, as it will look when it lets light through.
         let c = theme::mix(p.editor, Color32::from_rgb(r, g, b), f32::from(a) / 255.0);
