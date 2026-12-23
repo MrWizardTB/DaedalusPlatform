@@ -1,6 +1,7 @@
 //! The state of a running IDE, and what can be done with it. The windows
 //! draw it; only the functions here change it.
 
+use std::any::{Any, TypeId};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -157,6 +158,10 @@ pub struct Ide {
     pub completers: Vec<Completer>,
     pub previews: Vec<Preview>,
     pub settings_pages: Vec<SettingsPage>,
+    pub ticks: Vec<fn(&mut Ide)>,
+    pub editor_hooks: Vec<crate::ext::EditorHook>,
+    /// What plugins keep from frame to frame, one value of each type: see `part`.
+    parts: HashMap<TypeId, Box<dyn Any>>,
     /// The themes to choose from.
     pub looks: crate::looks::Looks,
     /// Every plugin, and what it adds.
@@ -242,6 +247,8 @@ pub struct Setup {
     pub completers: Vec<Completer>,
     pub previews: Vec<Preview>,
     pub settings_pages: Vec<SettingsPage>,
+    pub ticks: Vec<fn(&mut Ide)>,
+    pub editor_hooks: Vec<crate::ext::EditorHook>,
     pub plugins: Vec<crate::plugins::PluginInfo>,
 }
 
@@ -304,6 +311,9 @@ impl Ide {
             completers: s.completers,
             previews: s.previews,
             settings_pages: s.settings_pages,
+            ticks: s.ticks,
+            editor_hooks: s.editor_hooks,
+            parts: HashMap::new(),
             looks,
             plugins: s.plugins,
             plugin_choice: daedalus_platform::plugins::Selection::default(),
@@ -563,6 +573,15 @@ impl Ide {
     }
 
     // ---- messages -----------------------------------------------------------
+
+    /// A plugin's own state in this window, made the first time it is asked for.
+    pub fn part<T: Default + 'static>(&mut self) -> &mut T {
+        self.parts
+            .entry(TypeId::of::<T>())
+            .or_insert_with(|| Box::new(T::default()))
+            .downcast_mut()
+            .expect("kept by its own type")
+    }
 
     pub fn note(&mut self, tone: Tone, title: &str, text: &str) {
         self.note_with(tone, title, text, Vec::new());
@@ -1709,6 +1728,8 @@ mod tests {
             completers: Vec::new(),
             previews: Vec::new(),
             settings_pages: Vec::new(),
+            ticks: Vec::new(),
+            editor_hooks: Vec::new(),
             plugins: Vec::new(),
         };
         let (a, b) = (root.join("a.txt"), root.join("b.txt"));

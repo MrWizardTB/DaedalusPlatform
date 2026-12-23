@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/daedalus-text", "crates/daedalus-platform", "crates/daedalus-ui", "editions/plain"]
+members = ["crates/daedalus-text", "crates/daedalus-platform", "crates/daedalus-ai", "crates/daedalus-ui", "editions/plain"]
 
 [workspace.package]
 version = "1.0.2"
@@ -11,6 +11,7 @@ license-file = "LICENSE"
 [workspace.dependencies]
 daedalus-text = { path = "crates/daedalus-text" }
 daedalus-platform = { path = "crates/daedalus-platform" }
+daedalus-ai = { path = "crates/daedalus-ai" }
 daedalus-ui = { path = "crates/daedalus-ui" }
 x11rb = { version = "0.13", features = ["randr"] }
 eframe = { version = "0.38.1", default-features = false, features = ["glow", "x11", "wayland", "clipboard", "links", "accesskit", "system_fonts"] }

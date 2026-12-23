@@ -305,6 +305,8 @@ impl Boot {
                 completers: x.completers,
                 previews: x.previews,
                 settings_pages: x.settings,
+                ticks: x.ticks,
+                editor_hooks: x.editor_hooks,
                 plugins: std::mem::take(&mut self.plugins),
             },
         );
@@ -465,6 +467,9 @@ impl Running {
         }
         chrome::edges(ui, &self.ide);
         self.ide.tick();
+        for tick in self.ide.ticks.clone() {
+            tick(&mut self.ide);
+        }
         self.keys(ui);
         let focused = ui.input(|i| i.focused);
         if focused != self.was_focused {

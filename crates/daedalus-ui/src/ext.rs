@@ -38,6 +38,18 @@ pub struct Extensions {
     pub settings: Vec<SettingsPage>,
     pub completers: Vec<Completer>,
     pub previews: Vec<Preview>,
+    /// Run at every frame, before anything is drawn.
+    pub ticks: Vec<fn(&mut Ide)>,
+    pub editor_hooks: Vec<EditorHook>,
+}
+
+/// A plugin's part in the editor that has the keyboard.
+#[derive(Clone, Copy)]
+pub struct EditorHook {
+    /// Before the editor reads the keys: what it takes is not typed.
+    pub keys: fn(&mut Ui, &mut crate::editor::Editor, &mut Ide),
+    /// Drawn after the editor, at the caret (its top left, and the row's height).
+    pub overlay: fn(&Ui, &crate::editor::Editor, &mut Ide, egui::Pos2, f32),
 }
 
 /// Completions a plugin knows by itself, for the word that begins at `start`.

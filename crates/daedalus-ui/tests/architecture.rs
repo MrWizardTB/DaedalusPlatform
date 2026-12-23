@@ -67,7 +67,7 @@ fn the_platform_knows_no_language() {
     ];
     // Names with dots or slashes, which the words above would split.
     let files = ["package.json", "node.js", "tsconfig.json", "package-lock"];
-    for c in ["daedalus-text", "daedalus-platform", "daedalus-ui"] {
+    for c in ["daedalus-text", "daedalus-platform", "daedalus-ui", "daedalus-ai"] {
         for (file, text) in code(c) {
             let text = text.to_lowercase();
             for word in text.split(|c: char| !c.is_alphanumeric() && c != '_') {
@@ -83,12 +83,24 @@ fn the_platform_knows_no_language() {
 /// The core knows no edition: an edition chooses its plugins, never the other way.
 #[test]
 fn the_platform_knows_no_edition() {
-    for c in ["daedalus-text", "daedalus-platform", "daedalus-ui"] {
+    for c in ["daedalus-text", "daedalus-platform", "daedalus-ui", "daedalus-ai"] {
         for (file, text) in code(c) {
             let text = text.to_lowercase();
             for e in ["daedalus_plugin", "daedalus web", "daedalus-web", "web1.0"] {
                 assert!(!text.contains(e), "{} speaks of {e}", file.display());
             }
+        }
+    }
+}
+
+/// Daedalus AI is a plugin an edition chooses: the core, and an edition without it,
+/// carry none of its model code.
+#[test]
+fn the_core_carries_no_model() {
+    for c in ["daedalus-text", "daedalus-platform", "daedalus-ui", "../editions/plain"] {
+        let manifest = std::fs::read_to_string(crates().join(c).join("Cargo.toml")).unwrap_or_default();
+        for word in ["candle", "tokenizers", "daedalus-ai"] {
+            assert!(!manifest.contains(word), "{c} depends on {word}");
         }
     }
 }
@@ -156,7 +168,7 @@ fn lower_crates_do_not_know_higher_ones() {
 /// Programs start through `process`, which sets their folder and environment.
 #[test]
 fn programs_start_in_one_place() {
-    for c in ["daedalus-platform", "daedalus-ui"] {
+    for c in ["daedalus-platform", "daedalus-ui", "daedalus-ai"] {
         for (file, text) in code(c) {
             // `env` asks the login shell for the PATH, before anything can run.
             if !file.ends_with("process.rs") && !file.ends_with("env.rs") {

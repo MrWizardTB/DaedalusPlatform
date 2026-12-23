@@ -156,6 +156,9 @@ fn text_area(ui: &mut Ui, ed: &mut Editor, ide: &mut Ide, body: Rect) {
                 },
             );
         });
+        for h in ide.editor_hooks.clone() {
+            (h.keys)(ui, ed, ide);
+        }
         keyboard(ui, ed, ide);
     }
 
@@ -476,6 +479,11 @@ fn text_area(ui: &mut Ui, ed: &mut Editor, ide: &mut Ide, body: Rect) {
     hover(ui, ed, ide, over, &rows, left, m.row);
     if let Some(q) = caret {
         popups(ui, ed, ide, q, m.row, cw, focused);
+        if focused {
+            for h in ide.editor_hooks.clone() {
+                (h.overlay)(ui, ed, ide, q, m.row);
+            }
+        }
     }
     menu(&r, ed, ide);
 }

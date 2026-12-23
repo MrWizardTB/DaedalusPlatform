@@ -28,20 +28,45 @@ fn own_variables() -> Vec<&'static str> {
 
 /// Starts another window of this program, on its own: it outlives this one.
 pub fn start_window(args: &[std::ffi::OsString]) -> Result<(), String> {
+    start_detached(args, &[]).map_err(|e| format!("The new window did not start: {e}"))
+}
+
+/// Starts this program again, on its own (another window, a helper), with `args` and
+/// these variables added: it outlives this one.
+pub fn start_detached(args: &[std::ffi::OsString], vars: &[(&str, &str)]) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let mut c = Command::new(exe);
     c.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    for (k, v) in vars {
+        c.env(k, v);
+    }
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
         c.process_group(0);
     }
+    let mut child = c.spawn().map_err(|e| e.to_string())?;
+    // Waited for, so that one that ends while this one runs does not linger.
+    std::thread::spawn(move || child.wait());
+    Ok(())
+}
+
+/// A program that runs by itself, no input, its errors kept, for the caller to
+/// follow and stop (a download).
+pub fn quiet(program: &Path, args: &[std::ffi::OsString]) -> Result<std::process::Child, String> {
+    let mut c = Command::new(program);
+    c.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    for k in own_variables() {
+        c.env_remove(k);
+    }
     c.spawn()
-        .map(drop)
-        .map_err(|e| format!("The new window did not start: {e}"))
+        .map_err(|e| format!("{} did not start: {e}", program.display()))
 }
 
 /// Starts this program again in its place, with `vars` added: the same process,
