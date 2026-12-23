@@ -51,8 +51,12 @@ fn check(ide: &mut Ide, asked: bool) {
     ide.jobs.run(
         move || fetch(&url, curl, wget).and_then(|text| latest(&text)),
         move |ide: &mut Ide, found: Result<Release, String>| {
-            ide.settings.updates_checked = now();
-            ide.save_settings();
+            // Only an answer counts as a check: a start without the network tries again
+            // the next time.
+            if found.is_ok() {
+                ide.settings.updates_checked = now();
+                ide.save_settings();
+            }
             match found {
                 Ok(r) if newer(&r.version, ide.version) => told(ide, r),
                 Ok(_) if asked => ide.note(
@@ -110,8 +114,9 @@ fn fetch(url: &str, curl: Option<PathBuf>, wget: Option<PathBuf>) -> Result<Stri
     };
     let args: Vec<&std::ffi::OsStr> = args.iter().map(std::ffi::OsStr::new).collect();
     daedalus_platform::process::tool(&program.to_string_lossy(), &args).map_err(|e| {
-        // curl's 22 is an answer with an error: the page is there, its release is not.
-        if e.contains("(22)") {
+        // 404: the repository has no release (or is not public). Other errors are
+        // the connection, or GitHub's limit on requests.
+        if e.contains(" 404") {
             "GitHub has no release of it yet.".into()
         } else {
             "GitHub did not answer: check the connection, or try again later.".into()

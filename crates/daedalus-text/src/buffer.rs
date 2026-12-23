@@ -65,6 +65,8 @@ pub struct Buffer {
     /// The last edits, as (version after it, start, characters removed, characters
     /// put in), so a place in an older version can be followed to now.
     log: std::collections::VecDeque<(u64, usize, usize, usize)>,
+    /// The next edit joins the last undo step whatever its kind.
+    join_next: bool,
 }
 
 /// How many edits a place can be followed through.
@@ -87,6 +89,7 @@ impl Buffer {
             saved: Some(0),
             changes: Vec::new(),
             log: std::collections::VecDeque::new(),
+            join_next: false,
         }
     }
 
@@ -218,13 +221,15 @@ impl Buffer {
             self.saved = None;
         }
         let now = Instant::now();
-        let joins = kind != EditKind::Other
-            && self.saved != Some(self.undo.len())
-            && self
-                .undo
-                .last()
-                .is_some_and(|s| s.kind == kind && now.duration_since(s.at) < PAUSE && s.after == before)
-            && !edits.iter().any(|e| e.text.contains('\n'));
+        let forced = std::mem::take(&mut self.join_next) && !self.undo.is_empty();
+        let joins = forced
+            || kind != EditKind::Other
+                && self.saved != Some(self.undo.len())
+                && self
+                    .undo
+                    .last()
+                    .is_some_and(|s| s.kind == kind && now.duration_since(s.at) < PAUSE && s.after == before)
+                && !edits.iter().any(|e| e.text.contains('\n'));
         if joins && let Some(step) = self.undo.last_mut() {
             // Undone in reverse: the newest edits first.
             let mut all = back;
@@ -247,6 +252,17 @@ impl Buffer {
                 self.saved = self.saved.and_then(|s| s.checked_sub(1));
             }
         }
+        places
+    }
+
+    /// Applies `edits` into the last undo step, as one with the edit before them: what
+    /// follows an edit by itself (a closing tag renamed with its opening tag) is undone
+    /// with it.
+    pub fn apply_with_last(&mut self, edits: Vec<Edit>, carets: &mut Carets) -> Vec<Range<usize>> {
+        let kind = self.undo.last().map_or(EditKind::Other, |s| s.kind);
+        self.join_next = true;
+        let places = self.apply(edits, carets, kind);
+        self.join_next = false;
         places
     }
 
@@ -422,6 +438,18 @@ mod tests {
 
     fn buf(t: &str) -> (Buffer, Carets) {
         (Buffer::new(t), Carets::default())
+    }
+
+    #[test]
+    fn what_follows_an_edit_is_undone_with_it() {
+        let mut b = Buffer::new("<div></div>");
+        let mut c = Carets::one(Caret::select(4, 4));
+        b.apply(vec![Edit::new(3..4, "")], &mut c, EditKind::Deleting);
+        b.apply_with_last(vec![Edit::new(8..9, "")], &mut c);
+        assert_eq!(b.rope().to_string(), "<di></di>");
+        assert!(b.undo(&mut c));
+        assert_eq!(b.rope().to_string(), "<div></div>");
+        assert!(!b.is_dirty());
     }
 
     #[test]

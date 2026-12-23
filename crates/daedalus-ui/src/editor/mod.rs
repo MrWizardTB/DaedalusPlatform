@@ -410,7 +410,7 @@ impl Editor {
                 Edit::new(r, name.clone())
             })
             .collect();
-        self.buffer.apply(edits, &mut self.carets, EditKind::Typing);
+        self.buffer.apply_with_last(edits, &mut self.carets);
         Some((self.buffer.version(), renamed(&places, name.chars().count())))
     }
 
