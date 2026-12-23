@@ -66,9 +66,13 @@ add it to an edition:
 3. List `Box::new(daedalus_ai::DaedalusAi)` in the edition's plugins.
 4. Ship `crates/daedalus-ai/NOTICE.txt` with the package's licences (see
    `DaedalusWeb/packaging/linux`).
+5. Ship llama.cpp's server in the package's `lib/llama` (`llama-server` and the
+   libraries beside it, with its MIT licence): `DaedalusWeb/scripts/bundle` fetches
+   the pinned release. Without it the IDE looks for `llama-server` on the PATH.
 
-The model is downloaded once, on request, into the user's data folder, and is
-shared by every Daedalus IDE on the computer.
+The models (Qwen2.5-Coder-1.5B-Instruct, Qwen2.5-0.5B-Instruct, SmolLM2-360M-Instruct)
+are downloaded once, on request, or taken from a file already on the computer, into
+the user's data folder, and shared by every Daedalus IDE on the computer.
 
 ## Steps
 

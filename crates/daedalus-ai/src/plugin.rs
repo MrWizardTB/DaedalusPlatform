@@ -578,7 +578,6 @@ fn settings_page(ui: &mut Ui, ide: &mut Ide) {
                 if ui.radio(on, "").clicked() && !on {
                     on = true;
                     ide.settings.plugin.insert(crate::assistant::MODEL.into(), m.id.into());
-                    ide.save_settings();
                 }
                 ui.label(RichText::new(m.name).font(theme::semibold(13.0)).color(p.text));
                 if on {
@@ -636,7 +635,6 @@ fn settings_page(ui: &mut Ui, ide: &mut Ide) {
     let mut on = suggest_on(ide);
     if widgets::check(ui, &mut on, "Offer code for a comment as I type").changed() {
         ide.settings.plugin.insert(SUGGEST.into(), on.to_string());
-        ide.save_settings();
     }
     ui.add_space(4.0);
     ui.label(small(

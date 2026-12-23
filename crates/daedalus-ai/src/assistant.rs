@@ -389,6 +389,8 @@ fn show(ui: &mut Ui, ide: &mut Ide) {
 
 fn no_model(ui: &mut Ui, ide: &mut Ide, m: &'static Model) {
     let p = theme::p();
+    // Another model may be here already (the one of 1.0.2, for one).
+    let other = model::installed_models(&ide.env).into_iter().next();
     ui.add_space(24.0);
     ui.vertical_centered(|ui| {
         ui.set_max_width(300.0);
@@ -396,7 +398,7 @@ fn no_model(ui: &mut Ui, ide: &mut Ide, m: &'static Model) {
         icons::color(ui.painter(), "ai-assistant", r.center(), 28.0, p.faint);
         ui.add_space(8.0);
         ui.label(
-            RichText::new("No model on this computer yet")
+            RichText::new(format!("{} is not on this computer", m.name))
                 .font(theme::semibold(13.0))
                 .color(p.text),
         );
@@ -404,7 +406,8 @@ fn no_model(ui: &mut Ui, ide: &mut Ide, m: &'static Model) {
         ui.add(
             egui::Label::new(
                 RichText::new(format!(
-                    "Daedalus AI answers with {}, which runs here and nowhere else. It is a download of {} MB, once.",
+                    "The Assistant answers with {}, which runs here and nowhere else. Download it \
+                     once ({} MB) in the settings, or use the same file if you have it already.",
                     m.name,
                     m.size / 1_000_000
                 ))
@@ -413,7 +416,18 @@ fn no_model(ui: &mut Ui, ide: &mut Ide, m: &'static Model) {
             .wrap(),
         );
         ui.add_space(10.0);
-        if widgets::button(ui, "Open Daedalus AI Settings", widgets::Look::Main).clicked() {
+        if let Some(o) = other
+            && widgets::button(ui, &format!("Use {}", o.name), widgets::Look::Main).clicked()
+        {
+            ide.settings.plugin.insert(MODEL.into(), o.id.into());
+            ide.save_settings();
+        }
+        let look = if other.is_some() {
+            widgets::Look::Plain
+        } else {
+            widgets::Look::Main
+        };
+        if widgets::button(ui, "Open Daedalus AI Settings", look).clicked() {
             ide.dialogs
                 .push(Box::new(daedalus_ui::dialogs::Settings::page(model::NAME)));
         }

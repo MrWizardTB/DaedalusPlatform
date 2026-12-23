@@ -212,12 +212,10 @@ fn answer_one(stream: std::os::unix::net::UnixStream, held: &mut Held) {
             return;
         }
     };
-    let mut told = Vec::new();
-    let server = held.server_for(&q, &mut |r| told.push(r));
-    for r in &told {
-        send(r);
-    }
-    let server = match server {
+    // "Loading" goes to the window as the loading starts, not after it.
+    let server = match held.server_for(&q, &mut |r| {
+        send(&r);
+    }) {
         Ok(s) => s,
         Err(e) => {
             send(&Reply {
