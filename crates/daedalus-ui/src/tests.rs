@@ -37,6 +37,9 @@ pub struct Tests {
     part: bool,
     /// The results before a run of some tests only.
     before: Option<TestReport>,
+    /// The version of each open file's text when the results came: lines in them are
+    /// trusted only while it has not changed.
+    versions: Vec<(PathBuf, u64)>,
 }
 
 impl Tests {
@@ -65,6 +68,8 @@ impl Tests {
                 group: false,
             })
             .collect();
+        // A test failed in several browsers is run once.
+        picks.dedup_by(|a, b| a.file == b.file && a.groups == b.groups && a.name == b.name);
         for (file, _) in &r.errors {
             if let Some(file) = file {
                 picks.push(TestPick {
@@ -79,31 +84,43 @@ impl Tests {
         picks
     }
 
+    /// Whether lines of the results can be trusted for `file`, whose text is now at
+    /// `version`: it has not changed since they came.
+    pub fn fresh(&self, file: &Path, version: u64, dirty: bool) -> bool {
+        match self.versions.iter().find(|(f, _)| f == file) {
+            Some((_, v)) => *v == version,
+            None => !dirty,
+        }
+    }
+
     /// How the last run left the test or group `m` in `file`: `None` if it did not
-    /// run it.
-    pub fn outcome_of(&self, file: &Path, m: &TestMark) -> Option<Outcome> {
+    /// run it. Tests are found by their names (lines move as one types); a name filled
+    /// in at run time by its line, while the file is as it was then.
+    pub fn outcome_of(&self, file: &Path, m: &TestMark, fresh: bool) -> Option<Outcome> {
         let r = self.report.as_ref()?;
-        // The tests run from this line (an `each` gives several), else by name.
-        let here: Vec<Outcome> = r
-            .cases
-            .iter()
-            .filter(|c| c.file == file && c.line == Some(m.line))
-            .map(|c| c.outcome)
-            .collect();
-        if !here.is_empty() {
-            return here.into_iter().fold(None, worse);
+        let in_file = || r.cases.iter().filter(move |c| c.file == file);
+        if m.filled && fresh {
+            let here = in_file()
+                .filter(|c| c.line == Some(m.line))
+                .map(|c| c.outcome)
+                .fold(None, worse);
+            if here.is_some() {
+                return here;
+            }
         }
         let mut inside = m.groups.clone();
         inside.push(m.name.clone());
-        let found = r.cases.iter().filter(|c| c.file == file).filter(|c| {
-            if m.group {
-                // A group named "" is the whole file.
-                m.name.is_empty() || c.groups.starts_with(&inside)
-            } else {
-                c.line == Some(m.line) || (c.groups == m.groups && c.name == m.name)
-            }
-        });
-        found.map(|c| c.outcome).fold(None, worse)
+        in_file()
+            .filter(|c| {
+                if m.group {
+                    // A group named "" is the whole file.
+                    m.name.is_empty() || c.groups.starts_with(&inside)
+                } else {
+                    c.groups == m.groups && c.name == m.name
+                }
+            })
+            .map(|c| c.outcome)
+            .fold(None, worse)
     }
 }
 
@@ -111,7 +128,9 @@ impl Tests {
 /// new run left out (the tools call it skipped) keeps what it had, the others what
 /// they have now, and new ones are added.
 pub fn merged(before: TestReport, now: TestReport) -> TestReport {
-    let same = |a: &TestCase, b: &TestCase| a.file == b.file && a.groups == b.groups && a.name == b.name;
+    let same = |a: &TestCase, b: &TestCase| {
+        a.file == b.file && a.groups == b.groups && a.name == b.name && a.project == b.project
+    };
     // The files the new run had: they say again whether they load.
     let ran: Vec<PathBuf> = now
         .cases
@@ -122,7 +141,8 @@ pub fn merged(before: TestReport, now: TestReport) -> TestReport {
     let mut out = before;
     for c in now.cases {
         match out.cases.iter_mut().find(|o| same(o, &c)) {
-            Some(_) if c.outcome == Outcome::Skipped => {}
+            // Left out: what it had, where it is written now.
+            Some(o) if c.outcome == Outcome::Skipped => o.line = c.line.or(o.line),
             Some(o) => *o = c,
             None => out.cases.push(c),
         }
@@ -179,7 +199,21 @@ pub fn ended(ide: &mut Ide, console: u64, stopped: bool) -> bool {
     let (Some(project), Some(kind)) = (ide.project.clone(), ide.registry.run_type(&c.kind)) else {
         return true;
     };
-    match kind.report(&c, &project, &ide.env) {
+    let report = kind.report(&c, &project, &ide.env);
+    let files: Vec<PathBuf> = report
+        .iter()
+        .flatten()
+        .flat_map(|r| r.cases.iter().map(|c| c.file.clone()))
+        .collect();
+    ide.tests.versions = ide
+        .tabs
+        .iter()
+        .filter_map(|t| match &t.content {
+            crate::ide::Content::Editor(e) if files.contains(&e.path) => Some((e.path.clone(), e.buffer.version())),
+            _ => None,
+        })
+        .collect();
+    match report {
         Some(Ok(r)) => {
             let before = ide.tests.before.take();
             ide.tests.report = Some(match before {
@@ -231,6 +265,22 @@ pub fn run(ide: &mut Ide, picks: Vec<TestPick>) {
     let Some(kind) = ide.registry.run_type(&base.kind) else {
         return;
     };
+    // Lines as the files are now: a test may have moved since it ran.
+    let mut picks = picks;
+    for pick in picks.iter_mut().filter(|p| !p.group) {
+        let open = ide.tabs.iter().find_map(|t| match &t.content {
+            crate::ide::Content::Editor(e) if e.path == pick.file => Some(e.buffer.rope().to_string()),
+            _ => None,
+        });
+        let text = open.unwrap_or_else(|| std::fs::read_to_string(&pick.file).unwrap_or_default());
+        if let Some(m) = kind
+            .tests_in(&project, &pick.file, &text)
+            .into_iter()
+            .find(|m| !m.group && m.groups == pick.groups && m.name == pick.name)
+        {
+            pick.line = Some(m.line);
+        }
+    }
     match kind.only(&base, &project, &picks) {
         Some(c) => {
             ide.tests.part = true;
@@ -274,6 +324,7 @@ mod merging {
             file: "/p/a.test.js".into(),
             groups: vec!["g".into()],
             name: name.into(),
+            project: String::new(),
             line: None,
             outcome,
             millis: None,
@@ -303,5 +354,59 @@ mod merging {
             vec![("a", Outcome::Passed), ("b", Outcome::Passed), ("c", Outcome::Passed)]
         );
         assert!(m.errors.is_empty(), "the file ran again, so its old error is gone");
+    }
+
+    #[test]
+    fn each_browser_keeps_its_own_result() {
+        let in_ = |p: &str, o| TestCase {
+            project: p.into(),
+            ..case("a", o)
+        };
+        let before = TestReport {
+            cases: vec![in_("chromium", Outcome::Failed), in_("firefox", Outcome::Failed)],
+            errors: Vec::new(),
+        };
+        let now = TestReport {
+            cases: vec![in_("chromium", Outcome::Passed), in_("firefox", Outcome::Passed)],
+            errors: Vec::new(),
+        };
+        let m = merged(before, now);
+        assert!(m.cases.iter().all(|c| c.outcome == Outcome::Passed));
+        assert_eq!(m.cases.len(), 2);
+    }
+
+    #[test]
+    fn marks_find_their_tests_by_name_after_lines_moved() {
+        let t = Tests {
+            report: Some(TestReport {
+                cases: vec![TestCase {
+                    line: Some(4),
+                    ..case("a", Outcome::Passed)
+                }],
+                errors: Vec::new(),
+            }),
+            ..Tests::default()
+        };
+        let file = Path::new("/p/a.test.js");
+        let mark = |line, name: &str, group, filled| TestMark {
+            line,
+            groups: if group { Vec::new() } else { vec!["g".into()] },
+            name: name.into(),
+            group,
+            filled,
+        };
+        // Moved down by six lines: still its own.
+        assert_eq!(
+            t.outcome_of(file, &mark(10, "a", false, false), false),
+            Some(Outcome::Passed)
+        );
+        // Another test now on its old line is not given its result.
+        assert_eq!(t.outcome_of(file, &mark(4, "b", false, false), false), None);
+        // A filled-in name goes by its line only while the file is as it was.
+        assert_eq!(
+            t.outcome_of(file, &mark(4, "x", true, true), true),
+            Some(Outcome::Passed)
+        );
+        assert_eq!(t.outcome_of(file, &mark(4, "x", true, true), false), None);
     }
 }

@@ -271,6 +271,8 @@ pub struct TestCase {
     /// The groups it is in, the outer first.
     pub groups: Vec<String>,
     pub name: String,
+    /// The tool's own set of runs it is in (a browser of Playwright), or "".
+    pub project: String,
     /// Where it is written, from 0.
     pub line: Option<usize>,
     pub outcome: Outcome,
@@ -298,6 +300,9 @@ pub struct TestMark {
     pub groups: Vec<String>,
     pub name: String,
     pub group: bool,
+    /// Its name is filled in at run time (`each`): it runs as the group it is in, and its
+    /// results are told by its line.
+    pub filled: bool,
 }
 
 /// A test (or a group) to run by itself.

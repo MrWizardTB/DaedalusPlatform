@@ -436,9 +436,15 @@ fn rows(ide: &Ide) -> Vec<Row> {
                     place: inside.first().map(|c| (c.file.clone(), c.line.unwrap_or(0))),
                 });
             }
+            // Playwright runs a test once in each browser: they are told apart.
+            let label = if c.project.is_empty() {
+                c.name.clone()
+            } else {
+                format!("{}  [{}]", c.name, c.project)
+            };
             out.push(Row {
                 depth: open.len() + 1,
-                label: c.name.clone(),
+                label,
                 outcome: Some(c.outcome),
                 millis: c.millis,
                 chosen: Some(Chosen::Case(*i)),

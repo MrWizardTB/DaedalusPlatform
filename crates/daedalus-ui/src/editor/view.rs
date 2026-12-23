@@ -1051,7 +1051,8 @@ fn gutter_marks(
         // The run mark of a test written here.
         if let Some(mark) = &mark {
             let at = mark_at;
-            let (icon, color) = match ide.tests.outcome_of(&ed.path, mark) {
+            let fresh = ide.tests.fresh(&ed.path, ed.buffer.version(), ed.buffer.is_dirty());
+            let (icon, color) = match ide.tests.outcome_of(&ed.path, mark, fresh) {
                 Some(Outcome::Failed) => ("test-failed", p.red),
                 Some(Outcome::Passed) => ("test-passed", p.green),
                 Some(Outcome::Skipped) => ("test-skipped", p.faint),
