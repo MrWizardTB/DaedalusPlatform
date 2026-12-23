@@ -1271,14 +1271,21 @@ pub fn fixes(ide: &mut Ide) {
     let range = Pos::of(&e.buffer, c.start)..Pos::of(&e.buffer, c.end);
     let mut by_server: HashMap<&'static str, Vec<Value>> = HashMap::new();
     let line = range.start.line;
+    // A problem a plugin found brings its own fixes: actions with an edit, in
+    // `daedalusFixes` of its raw form.
+    let mut own: Vec<(String, Value)> = Vec::new();
     for (server, list) in &e.problems {
-        let near = list
+        let near: Vec<_> = list
             .iter()
-            .filter(|d| d.range.start.line <= line && line <= d.range.end.line);
-        by_server.insert(server, near.map(|d| d.raw.clone()).collect());
+            .filter(|d| d.range.start.line <= line && line <= d.range.end.line)
+            .collect();
+        for f in near.iter().filter_map(|d| d.raw["daedalusFixes"].as_array()).flatten() {
+            own.push((f["title"].as_str().unwrap_or_default().to_string(), f.clone()));
+        }
+        by_server.insert(server, near.iter().map(|d| d.raw.clone()).collect());
     }
     e.completing = None;
-    e.fixes = Some(Vec::new());
+    e.fixes = Some(own);
     e.fix_at = 0;
     for i in 0..ide.code.servers.len() {
         let s = &ide.code.servers[i];
@@ -1299,6 +1306,10 @@ pub fn fixes(ide: &mut Ide) {
 pub fn choose_fix(ide: &mut Ide, fix: &Value) {
     let id = fix["daedalusServer"].as_str().unwrap_or_default().to_string();
     let Some(i) = ide.code.servers.iter().position(|s| s.id == id) else {
+        // A plugin's fix: its edit is all of it.
+        if fix["edit"].is_object() {
+            ide.apply_edits(lsp::workspace_edit(&fix["edit"]));
+        }
         return;
     };
     let can_resolve = ide.code.servers[i].can["codeActionProvider"]["resolveProvider"] == true;
