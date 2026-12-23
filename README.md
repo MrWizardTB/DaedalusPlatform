@@ -23,3 +23,6 @@ platform plus a few plugins.
 
 `scripts/cargo-safe` is cargo with a limit on memory. All products share the
 build folder `../.build`.
+
+Open source, under the [MIT licence](LICENSE). The first product on it is
+[Daedalus Web](https://github.com/MrWizardTB/DaedalusWeb-IDE).
