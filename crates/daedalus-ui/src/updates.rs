@@ -100,34 +100,23 @@ fn told(ide: &mut Ide, r: Release) {
 
 /// The page's text, with curl or wget; ten seconds at most.
 fn fetch(url: &str, curl: Option<PathBuf>, wget: Option<PathBuf>) -> Result<String, String> {
-    let out = if let Some(curl) = curl {
-        std::process::Command::new(curl)
-            .args([
-                "-fsSL",
-                "--max-time",
-                "10",
-                "-H",
-                "Accept: application/vnd.github+json",
-                url,
-            ])
-            .output()
+    const ACCEPT: &str = "Accept: application/vnd.github+json";
+    let (program, args): (PathBuf, Vec<&str>) = if let Some(curl) = curl {
+        (curl, vec!["-fsSL", "--max-time", "10", "-H", ACCEPT, url])
     } else if let Some(wget) = wget {
-        std::process::Command::new(wget)
-            .args(["-q", "-T", "10", "-O", "-", url])
-            .output()
+        (wget, vec!["-q", "-T", "10", "-O", "-", url])
     } else {
         return Err("Neither curl nor wget is on this computer.".into());
     };
-    let out = out.map_err(|e| e.to_string())?;
-    if !out.status.success() {
+    let args: Vec<&std::ffi::OsStr> = args.iter().map(std::ffi::OsStr::new).collect();
+    daedalus_platform::process::tool(&program.to_string_lossy(), &args).map_err(|e| {
         // curl's 22 is an answer with an error: the page is there, its release is not.
-        return Err(if out.status.code() == Some(22) {
+        if e.contains("(22)") {
             "GitHub has no release of it yet.".into()
         } else {
             "GitHub did not answer: check the connection, or try again later.".into()
-        });
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        }
+    })
 }
 
 /// The release in GitHub's answer for the latest release.
