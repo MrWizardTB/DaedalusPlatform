@@ -32,6 +32,10 @@ pub trait Plugin {
     fn logo(&self) -> Option<&'static [u8]> {
         None
     }
+    /// Whose work it carries, for About: "Uses X by Y (licence)". Empty: nothing to say.
+    fn credits(&self) -> &'static str {
+        ""
+    }
     /// What kind of plugin it is: the Plugins window lists them by kind.
     fn category(&self) -> &'static str {
         "Other Tools"

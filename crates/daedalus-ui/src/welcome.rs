@@ -247,14 +247,16 @@ pub fn set_logo(ide: &mut Ide, project: &std::path::Path, file: &std::path::Path
 
 fn first(ui: &mut Ui, ide: &mut Ide, main: Rect) {
     let p = theme::p();
-    let c = main.center();
-    ui.painter().text(
-        pos2(c.x, c.y - 110.0),
-        Align2::CENTER_CENTER,
-        format!("Welcome to {}", ide.name),
-        theme::semibold(24.0),
-        p.text,
-    );
+    let c = main.center() - vec2(0.0, 40.0);
+    // The brand, as the splash shows it: the tile, the drawn name, the product under it.
+    let tile = Rect::from_center_size(pos2(c.x, c.y - 168.0), vec2(56.0, 56.0));
+    icons::draw(ui.painter(), "tile", ide.tile, tile, None);
+    let mark_h = 22.0;
+    let w = crate::brand::wordmark_width(mark_h);
+    crate::brand::wordmark(ui.painter(), pos2(c.x - w / 2.0, tile.bottom() + 20.0), mark_h, p.text);
+    let product = crate::brand::product_name(ui.painter(), ide.name, 32.0, p.text);
+    let at = pos2(c.x - product.size().x / 2.0, tile.bottom() + 20.0 + mark_h + 6.0);
+    ui.painter().galley(at, product, p.text);
     for (n, line) in [
         ide.about,
         "Create a new project, open a folder you already have, or clone a repository.",
@@ -263,7 +265,7 @@ fn first(ui: &mut Ui, ide: &mut Ide, main: Rect) {
     .enumerate()
     {
         ui.painter().text(
-            pos2(c.x, c.y - 66.0 + n as f32 * 24.0),
+            pos2(c.x, c.y + 4.0 + n as f32 * 24.0),
             Align2::CENTER_CENTER,
             line,
             theme::ui(14.0),
@@ -280,7 +282,7 @@ fn first(ui: &mut Ui, ide: &mut Ide, main: Rect) {
     let left = c.x - step * (tiles.len() as f32 - 1.0) / 2.0;
     for (n, (icon, name, action)) in tiles.into_iter().enumerate() {
         let x = left + n as f32 * step;
-        let square = Rect::from_center_size(pos2(x, c.y + 30.0), vec2(54.0, 54.0));
+        let square = Rect::from_center_size(pos2(x, c.y + 100.0), vec2(54.0, 54.0));
         let whole = Rect::from_min_max(square.min - vec2(26.0, 0.0), square.max + vec2(26.0, 34.0));
         let resp = ui.interact(whole, ui.scope_id().with(("tile", action)), Sense::click());
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));

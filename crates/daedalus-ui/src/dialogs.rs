@@ -508,21 +508,57 @@ pub struct About;
 
 impl Dialog for About {
     fn show(&mut self, ui: &mut Ui, ide: &mut Ide) -> bool {
-        modal(ui, "about", 420.0, "About", |ui| {
+        modal(ui, "about", 460.0, "About", |ui| {
             let p = theme::p();
+            // The brand as the splash shows it: the tile, the drawn name, the product.
             ui.horizontal(|ui| {
-                let (r, _) = ui.allocate_exact_size(vec2(72.0, 72.0), Sense::hover());
+                let (r, _) = ui.allocate_exact_size(vec2(64.0, 64.0), Sense::hover());
                 icons::draw(ui.painter(), "tile", ide.tile, r, None);
-                ui.add_space(8.0);
-                ui.vertical(|ui| {
-                    ui.add_space(8.0);
-                    ui.label(RichText::new(ide.name).font(theme::semibold(18.0)));
-                    ui.label(RichText::new(format!("Version {}", ide.version)).color(p.dim));
-                });
+                ui.add_space(12.0);
+                // Tall enough for the name, the product and the version under them.
+                let (r, _) = ui.allocate_exact_size(vec2(260.0, 82.0), Sense::hover());
+                crate::brand::wordmark(ui.painter(), r.min + vec2(0.0, 4.0), 18.0, p.text);
+                let product = crate::brand::product_name(ui.painter(), ide.name, 26.0, p.text);
+                let h = product.size().y;
+                ui.painter().galley(r.min + vec2(-1.0, 26.0), product, p.text);
+                ui.painter().text(
+                    r.min + vec2(0.0, 30.0 + h),
+                    Align2::LEFT_TOP,
+                    format!("Version {}", ide.version),
+                    theme::ui(12.5),
+                    p.dim,
+                );
             });
+            ui.add_space(10.0);
             ui.add(egui::Label::new(ide.about).wrap());
+            ui.add_space(4.0);
             ui.label(RichText::new(format!("Settings: {}", ide.env.short(&ide.env.config))).color(p.dim));
-            ui.label(RichText::new("Free to use. Fonts: Inter and JetBrains Mono (OFL).").color(p.dim));
+            ui.add_space(6.0);
+            let mut credits = vec!["Fonts: Inter and JetBrains Mono (SIL Open Font License).".to_string()];
+            credits.extend(
+                ide.plugins
+                    .iter()
+                    .filter(|i| i.loaded && !i.credits.is_empty())
+                    .map(|i| i.credits.to_string()),
+            );
+            for c in credits {
+                ui.add(egui::Label::new(RichText::new(c).font(theme::ui(12.0)).color(p.dim)).wrap());
+            }
+            // The licences that came with the package, beside its programs.
+            let licences = ide
+                .env
+                .bundled
+                .parent()
+                .map(|b| b.join("licenses"))
+                .filter(|l| l.is_dir());
+            if let Some(dir) = licences {
+                ui.add_space(4.0);
+                if ui.link("Licences of everything it brings").clicked()
+                    && let Err(why) = daedalus_platform::process::open_with_system(&dir)
+                {
+                    ide.note(Tone::Error, "The folder was not opened", &why);
+                }
+            }
         })
     }
 }

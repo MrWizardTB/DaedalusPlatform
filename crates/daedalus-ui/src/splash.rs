@@ -1,7 +1,6 @@
 //! The splash screen: the brand while the IDE starts. Drawn, not a picture, so it is
 //! as sharp at twice the size (1280 × 800 pixels on a HiDPI screen) as at 640 × 400.
 
-use egui::text::{LayoutJob, TextFormat};
 use egui::{Align2, Color32, Painter, Rect, Stroke, StrokeKind, pos2, vec2};
 
 use crate::brand::{Maze, wordmark};
@@ -43,21 +42,7 @@ pub fn draw(p: &Painter, screen: Rect, w: &Words, done: f32) {
     let tile = Rect::from_min_size(o + vec2(40.0, 40.0), vec2(48.0, 48.0));
     icons::draw(p, "tile", w.tile, tile, None);
     wordmark(p, o + vec2(40.0, 112.0), 24.0, Color32::WHITE);
-    // The product, as the site writes its headings: light, in capitals, a little apart.
-    let product = w.name.trim_start_matches("Daedalus").trim().to_uppercase();
-    let size = 42.0;
-    let mut job = LayoutJob::default();
-    job.append(
-        &product,
-        0.0,
-        TextFormat {
-            font_id: theme::brand(size),
-            color: Color32::WHITE,
-            extra_letter_spacing: size * 0.035,
-            ..TextFormat::default()
-        },
-    );
-    let g = p.layout_job(job);
+    let g = crate::brand::product_name(p, w.name, 42.0, Color32::WHITE);
     let h = g.size().y;
     p.galley(o + vec2(38.0, 146.0), g, Color32::WHITE);
     p.text(

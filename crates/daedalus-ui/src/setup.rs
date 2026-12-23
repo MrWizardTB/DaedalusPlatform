@@ -12,7 +12,7 @@ use egui::{
 };
 
 use crate::brand::{Maze, wordmark};
-use crate::dialogs::{choice, error, preview};
+use crate::dialogs::{error, preview};
 use crate::ext::Dialog;
 use crate::ide::Ide;
 use crate::splash::{GROUND, LINE, RAISED, SOFT};
@@ -381,7 +381,7 @@ impl Setup {
         ui.add_space(14.0);
         ui.label(RichText::new("Size of the whole window").color(SOFT));
         let was = ide.settings.zoom;
-        choice(
+        pills(
             ui,
             &mut ide.settings.zoom,
             &[(1.0, "100 %"), (1.1, "110 %"), (1.25, "125 %"), (1.5, "150 %")],
@@ -446,7 +446,7 @@ impl Setup {
                 .filter(|(_, f)| **f)
                 .map(|(m, _)| (m.id, m.name))
                 .collect();
-            choice(ui, &mut now, &all);
+            pills(ui, &mut now, &all);
             if now != was {
                 ide.settings.package_manager = now.to_string();
             }
@@ -580,4 +580,43 @@ impl Setup {
         }
         (then, false)
     }
+}
+
+/// Choices as the brand draws them: pills with a thin edge, the chosen one white.
+fn pills<T: PartialEq + Copy>(ui: &mut Ui, now: &mut T, all: &[(T, &str)]) {
+    const EDGE: Color32 = Color32::from_rgb(0x5d, 0x60, 0x68);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        for (v, name) in all {
+            let on = *now == *v;
+            let ink = if on { GROUND } else { SOFT };
+            let g = ui.painter().layout_no_wrap((*name).into(), theme::ui(13.5), ink);
+            let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + 36.0, 34.0), Sense::click());
+            let (fill, edge) = match () {
+                () if on => (Color32::WHITE, Color32::WHITE),
+                () if resp.hovered() => (RAISED, EDGE),
+                () => (GROUND, EDGE),
+            };
+            ui.painter().rect(
+                r,
+                CornerRadius::same(17),
+                fill,
+                Stroke::new(1.0, edge),
+                StrokeKind::Inside,
+            );
+            if resp.has_focus() {
+                ui.painter().rect_stroke(
+                    r.expand(3.0),
+                    CornerRadius::same(20),
+                    Stroke::new(2.0, theme::GOLD),
+                    StrokeKind::Outside,
+                );
+            }
+            ui.painter().galley(r.center() - g.size() / 2.0, g, ink);
+            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, *name));
+            if resp.clicked() {
+                *now = *v;
+            }
+        }
+    });
 }

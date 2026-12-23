@@ -26,6 +26,29 @@ pub fn wordmark(p: &Painter, at: Pos2, height: f32, color: Color32) -> egui::Vec
     size
 }
 
+/// The width of the drawn name at `height`.
+pub fn wordmark_width(height: f32) -> f32 {
+    height * 632.0 / 124.0
+}
+
+/// The product under the name, as the site writes its headings: light, in capitals, a
+/// little apart. "Daedalus Web" gives "WEB". Laid out, to be placed by the caller.
+pub fn product_name(p: &Painter, name: &str, size: f32, color: Color32) -> std::sync::Arc<egui::Galley> {
+    let product = name.trim_start_matches("Daedalus").trim().to_uppercase();
+    let mut job = egui::text::LayoutJob::default();
+    job.append(
+        &product,
+        0.0,
+        egui::TextFormat {
+            font_id: crate::theme::brand(size),
+            color,
+            extra_letter_spacing: size * 0.035,
+            ..Default::default()
+        },
+    );
+    p.layout_job(job)
+}
+
 /// A maze of `cols` by `rows` cells and the way through it. The same seed
 /// gives the same maze.
 pub struct Maze {
@@ -116,7 +139,9 @@ impl Maze {
             }
         }
         let mid = |&(x, y): &(usize, usize)| at(x, y) + vec2(cell / 2.0, cell / 2.0);
-        let mut line: Vec<Pos2> = vec![at(0, self.rows / 2) + vec2(-cell, cell / 2.0)];
+        // From the gap in the outer wall: before it moves, its end is at the way in, not
+        // alone outside the maze.
+        let mut line: Vec<Pos2> = vec![at(0, self.rows / 2) + vec2(0.0, cell / 2.0)];
         line.extend(self.way.iter().map(mid));
         let total = (line.len() - 1) as f32 * t.clamp(0.0, 1.0);
         let whole = total as usize;

@@ -42,6 +42,9 @@ impl Plugin for DaedalusAi {
     fn category(&self) -> &'static str {
         "AI"
     }
+    fn credits(&self) -> &'static str {
+        "Daedalus AI: SmolLM2-360M-Instruct by Hugging Face (Apache-2.0), run with candle and tokenizers by Hugging Face (MIT or Apache-2.0)."
+    }
     fn register(&self, to: &mut Extensions) {
         to.actions.push(
             Action::new(

@@ -33,6 +33,7 @@ pub struct PluginInfo {
     pub loaded: bool,
     pub logo: Option<&'static [u8]>,
     pub category: &'static str,
+    pub credits: &'static str,
     /// The names of its pages in the settings.
     pub settings: Vec<&'static str>,
     pub languages: Vec<&'static str>,
@@ -87,6 +88,7 @@ impl PluginInfo {
             loaded,
             logo: plugin.logo(),
             category: plugin.category(),
+            credits: plugin.credits(),
             settings: x.settings.iter().map(|s| s.name).collect(),
             languages: x.core.languages.iter().map(|l| l.name).collect(),
             servers: x.core.servers.iter().map(ServerInfo::of).collect(),
