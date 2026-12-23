@@ -626,10 +626,56 @@ fn insert(ide: &mut Ide, code: &str) {
     let r = ed.carets.primary().range();
     let code = code.trim_end_matches('\n').to_string();
     ed.edit(&syntaxes, |b, c, _| {
+        let (line, col) = b.line_col(r.start);
+        let before = b.line_text(line).chars().take(col).collect::<String>();
+        // At the start of a line, the code becomes lines of its own, indented as the
+        // code above it; elsewhere it goes in as it is.
+        let code = if before.trim().is_empty() {
+            let indent = (0..line)
+                .rev()
+                .map(|l| b.line_text(l))
+                .find(|t| !t.trim().is_empty())
+                .map(|t| t.chars().take_while(|c| c.is_whitespace()).collect::<String>())
+                .unwrap_or_default();
+            as_lines(&code, &indent, &before)
+        } else {
+            code
+        };
         b.break_undo();
         b.apply(vec![Edit::new(r, code)], c, EditKind::Other);
         b.break_undo();
     });
+}
+
+/// Code put in at the start of a line (after `before`, only blanks): each line
+/// indented as `indent`, ended by a line break so what was on the line follows. (A
+/// buffer holds `\n` whatever the file has; it writes the file's own on saving.)
+fn as_lines(code: &str, indent: &str, before: &str) -> String {
+    let lead = code
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| l.len() - l.trim_start().len())
+        .min()
+        .unwrap_or(0);
+    let mut out = String::new();
+    for (n, l) in code.lines().enumerate() {
+        if n > 0 {
+            out.push('\n');
+        }
+        if l.trim().is_empty() {
+            continue;
+        }
+        // The first line follows the blanks already before the caret.
+        let pad = if n == 0 {
+            indent.get(before.len()..).unwrap_or("")
+        } else {
+            indent
+        };
+        out.push_str(pad);
+        out.push_str(&l[lead.min(l.len() - l.trim_start().len())..]);
+    }
+    out.push('\n');
+    out
 }
 
 /// The code in the theme's colours, by the language its fence names.
@@ -827,6 +873,14 @@ fn segments(text: &str) -> Vec<Seg<'_>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn code_at_a_line_start_is_lines_of_its_own() {
+        let code = "f() {\n  return 1;\n}";
+        assert_eq!(as_lines(code, "  ", ""), "  f() {\n    return 1;\n  }\n");
+        // Blanks already before the caret are kept, not doubled.
+        assert_eq!(as_lines(code, "  ", "  "), "f() {\n    return 1;\n  }\n");
+    }
 
     #[test]
     fn answers_are_split_into_text_and_code() {
