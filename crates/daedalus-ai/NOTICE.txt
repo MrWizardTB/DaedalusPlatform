@@ -1,16 +1,23 @@
 Daedalus AI
 
-The model
-  SmolLM2-360M-Instruct, by Hugging Face (HuggingFaceTB), licensed under the
-  Apache License 2.0: https://www.apache.org/licenses/LICENSE-2.0
-  It is not part of this package. When the user asks for it, the IDE downloads
-  the 8-bit GGUF file and the tokenizer from huggingface.co, at fixed revisions,
-  and checks their SHA-256 before using them. It runs on the user's computer;
-  nothing is sent anywhere.
-  https://huggingface.co/HuggingFaceTB/SmolLM2-360M-Instruct
+"Daedalus AI" is the name of the feature. The models keep their own names.
 
-The code that runs it
-  candle (candle-core, candle-transformers) by Hugging Face,
-  MIT or Apache License 2.0: https://github.com/huggingface/candle
-  tokenizers by Hugging Face, Apache License 2.0:
-  https://github.com/huggingface/tokenizers
+The models
+  None is part of this package. When the user asks for one, the IDE downloads
+  its GGUF file from huggingface.co at a fixed revision and checks its SHA-256
+  before using it, or uses a file already on the computer when it is the same,
+  byte for byte. They run on the user's computer; nothing is sent anywhere.
+
+  Qwen2.5-Coder-1.5B-Instruct, by Qwen (Alibaba Cloud), Apache License 2.0
+    https://huggingface.co/Qwen/Qwen2.5-Coder-1.5B-Instruct
+  Qwen2.5-0.5B-Instruct, by Qwen (Alibaba Cloud), Apache License 2.0
+    https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct
+  SmolLM2-360M-Instruct, by Hugging Face (HuggingFaceTB), Apache License 2.0
+    https://huggingface.co/HuggingFaceTB/SmolLM2-360M-Instruct
+
+  Apache License 2.0: https://www.apache.org/licenses/LICENSE-2.0
+
+The program that runs them
+  llama.cpp's server (llama-server), release b13565, by the ggml authors,
+  MIT License; its text is in llama.cpp-MIT.txt beside this file.
+  https://github.com/ggml-org/llama.cpp

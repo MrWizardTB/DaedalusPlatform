@@ -69,6 +69,26 @@ pub fn quiet(program: &Path, args: &[std::ffi::OsString]) -> Result<std::process
         .map_err(|e| format!("{} did not start: {e}", program.display()))
 }
 
+/// A program that serves others for a while (a model's server): no input, its words
+/// in `log`, in a process group of its own, so [`kill_tree`] ends it with all it
+/// started. The caller keeps the child, waits for it and stops it.
+pub fn background(program: &Path, args: &[std::ffi::OsString], log: &Path) -> Result<std::process::Child, String> {
+    let file = std::fs::File::create(log).map_err(|e| format!("{}: {e}", log.display()))?;
+    let err = file.try_clone().map_err(|e| e.to_string())?;
+    let mut c = Command::new(program);
+    c.args(args).stdin(Stdio::null()).stdout(file).stderr(err);
+    for k in own_variables() {
+        c.env_remove(k);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        c.process_group(0);
+    }
+    c.spawn()
+        .map_err(|e| format!("{} did not start: {e}", program.display()))
+}
+
 /// Starts this program again in its place, with `vars` added: the same process,
 /// arguments and folder. Returns only when that failed.
 #[cfg(unix)]

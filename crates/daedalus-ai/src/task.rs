@@ -31,6 +31,14 @@ impl Task {
         }
     }
 
+    /// The question as a conversation: what the model is, then the question.
+    pub fn messages(&self) -> Vec<crate::server::Message> {
+        vec![
+            crate::server::Message::new("system", "You are a helpful coding assistant."),
+            crate::server::Message::new("user", self.ask()),
+        ]
+    }
+
     /// How long the answer may be, in tokens.
     pub fn most(&self) -> usize {
         match self {

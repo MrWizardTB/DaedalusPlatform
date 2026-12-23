@@ -1,5 +1,5 @@
-//! Daedalus AI as a plugin: a comment for the code at the caret, and code for the
-//! comment above it, offered as you type. An edition that wants it lists the plugin;
+//! Daedalus AI as a plugin: the AI Assistant window, a comment for the code at the
+//! caret, and code for the comment above it, offered as you type. An edition that wants it lists the plugin;
 //! the platform itself knows nothing of it. A question never holds up typing, and
 //! typing on cancels it.
 
@@ -34,7 +34,7 @@ impl Plugin for DaedalusAi {
         model::NAME
     }
     fn description(&self) -> &'static str {
-        "Writes a comment for your code and code for your comment, with a small model that runs on this computer only."
+        "An assistant that answers questions about your code, writes comments and code, with models that run on this computer only."
     }
     fn logo(&self) -> Option<&'static [u8]> {
         Some(include_bytes!("../logo.svg"))
@@ -43,9 +43,34 @@ impl Plugin for DaedalusAi {
         "AI"
     }
     fn credits(&self) -> &'static str {
-        "Daedalus AI: SmolLM2-360M-Instruct by Hugging Face (Apache-2.0), run with candle and tokenizers by Hugging Face (MIT or Apache-2.0)."
+        "Daedalus AI runs Qwen2.5-Coder-1.5B-Instruct and Qwen2.5-0.5B-Instruct by Qwen (Apache-2.0) or SmolLM2-360M-Instruct by Hugging Face (Apache-2.0), with llama.cpp by the ggml authors (MIT)."
     }
     fn register(&self, to: &mut Extensions) {
+        to.windows.push(Box::new(crate::assistant::Assistant));
+        to.actions.push(
+            Action::new("ai-assistant", "AI Assistant", "View/Tool Windows", "", |i| {
+                i.toggle_window(crate::assistant::ID)
+            })
+            .icon("ai-assistant"),
+        );
+        for (n, (label, question)) in crate::assistant::QUICK.into_iter().enumerate() {
+            let id = ["ai-explain", "ai-problems", "ai-tests"][n];
+            to.actions.push(
+                Action::new(
+                    id,
+                    &format!("{label} with Daedalus AI"),
+                    "Code/AI Actions",
+                    "",
+                    move |i| {
+                        if ready(i) {
+                            crate::assistant::ask_about(i, question);
+                        }
+                    },
+                )
+                .icon("ai-assistant")
+                .editor(),
+            );
+        }
         to.actions.push(
             Action::new(
                 "ai-comment",
@@ -71,7 +96,7 @@ impl Plugin for DaedalusAi {
         to.settings.push(SettingsPage {
             group: "Tools",
             name: model::NAME,
-            words: "ai model local comment code suggestion completion smollm download",
+            words: "ai assistant chat model local comment code suggestion completion qwen smollm llama download",
             ui: settings_page,
         });
         to.ticks.push(tick);
@@ -116,14 +141,14 @@ struct Offer {
     code: String,
 }
 
+/// Whether a model is here for a small job (looked at every two seconds: another
+/// window may download or remove one).
 fn installed(ide: &mut Ide) -> bool {
-    let env = ide.env.clone();
-    let ai = ide.part::<Ai>();
-    match ai.installed {
+    match ide.part::<Ai>().installed {
         Some((yes, at)) if at.elapsed() < Duration::from_secs(2) => yes,
         _ => {
-            let yes = model::installed(&env);
-            ai.installed = Some((yes, Instant::now()));
+            let yes = crate::assistant::for_quick(ide).is_some();
+            ide.part::<Ai>().installed = Some((yes, Instant::now()));
             yes
         }
     }
@@ -335,9 +360,10 @@ fn ask(
     });
     let env = ide.env.clone();
     let mine = cancel.clone();
+    let model = crate::assistant::for_quick(ide).map_or(model::MODELS[0].id, |m| m.id);
     ide.ctx.request_repaint();
     ide.jobs.run(
-        move || crate::client::ask(&env, &task, &cancel),
+        move || crate::client::ask(&env, &task, model, &cancel),
         move |ide, answer| {
             let ai = ide.part::<Ai>();
             if ai.busy.as_ref().is_some_and(|b| Arc::ptr_eq(&b.cancel, &mine)) {
@@ -359,6 +385,7 @@ fn suggest_on(ide: &Ide) -> bool {
 /// Every frame: the download, what typing changed, and code offered once typing pauses
 /// under a comment.
 fn tick(ide: &mut Ide) {
+    crate::assistant::poll(ide);
     let ctx = ide.ctx.clone();
     if let Some(d) = ide.part::<Ai>().download.clone() {
         ctx.request_repaint_after(Duration::from_millis(250));
@@ -367,8 +394,12 @@ fn tick(ide: &mut Ide) {
             ai.download = None;
             ai.installed = None;
             match r {
-                Ok(()) => ide.note(Tone::Info, "Daedalus AI is ready", "It runs on this computer only."),
-                Err(e) => ide.note(Tone::Error, "Daedalus AI was not downloaded", &e),
+                Ok(()) => ide.note(
+                    Tone::Info,
+                    &format!("{} is ready", d.model.name),
+                    "It runs on this computer only.",
+                ),
+                Err(e) => ide.note(Tone::Error, &format!("{} was not downloaded", d.model.name), &e),
             }
         }
     }
@@ -402,6 +433,11 @@ fn tick(ide: &mut Ide) {
     if ai.busy.is_some() || ai.offer.is_some() {
         return;
     }
+    // The Assistant's answer comes first: an offer would wait behind it.
+    if ide.part::<crate::assistant::Chat>().busy() {
+        return;
+    }
+    let ai = ide.part::<Ai>();
     let Some(typed) = ai.typed else { return };
     if typed.elapsed() < PAUSE {
         ctx.request_repaint_after(PAUSE - typed.elapsed());
@@ -510,72 +546,136 @@ fn offer_popup(ui: &Ui, ed: &Editor, ide: &mut Ide, caret: Pos2, row: f32) {
         });
 }
 
-/// Settings › Tools › Daedalus AI.
+/// Settings › Tools › Daedalus AI: the models, each downloaded, taken from a file or
+/// removed, and the one the Assistant uses.
 fn settings_page(ui: &mut Ui, ide: &mut Ide) {
     let p = theme::p();
     let env: Env = ide.env.clone();
     ui.add(
         egui::Label::new(
-            "Daedalus AI writes a one-line comment for the code at the caret, and offers code \
-             for a comment you write. It runs on this computer only: nothing you write leaves it.",
+            "Daedalus AI answers questions in the AI Assistant window, writes a one-line comment for \
+             the code at the caret and offers code for a comment you write. Its models run on this \
+             computer only: nothing you write leaves it.",
         )
         .wrap(),
     );
-    ui.add_space(8.0);
-    let mb = model::download_size() as f64 / 1_000_000.0;
+    ui.add_space(4.0);
     let small = |t: String| RichText::new(t).color(p.dim).font(theme::ui(12.0));
-    if let Some(d) = ide.part::<Ai>().download.clone() {
-        let done = d.done.load(Ordering::Relaxed) as f64 / 1_000_000.0;
-        ui.label(format!("Downloading… {done:.0} of {mb:.0} MB"));
-        // Thin, in the theme's colours, as the IDE's other progress is drawn.
-        let (r, _) = ui.allocate_exact_size(vec2(320.0, 4.0), egui::Sense::hover());
-        ui.painter().rect_filled(r, 2.0, p.line);
-        let mut full = r;
-        full.set_width((r.width() * d.part()).max(4.0));
-        ui.painter().rect_filled(full, 2.0, p.accent);
-        ui.add_space(6.0);
-        if widgets::button(ui, "Stop", widgets::Look::Plain).clicked() {
-            d.cancel();
-        }
-    } else if installed(ide) {
-        ui.label(RichText::new("Ready").color(p.green));
-        ui.label(small(format!(
-            "{}. {mb:.0} MB in {}.",
-            model::BASED_ON,
-            env.short(&model::folder(&env))
-        )));
-        ui.add_space(4.0);
-        if widgets::button(ui, "Remove the Model", widgets::Look::Plain).clicked() {
-            match model::remove(&env) {
-                Ok(()) => ide.part::<Ai>().installed = None,
-                Err(e) => ide.note(Tone::Error, "The model was not removed", &e),
-            }
-        }
-    } else {
-        ui.label(format!(
-            "The model is not on this computer yet: a download of {mb:.0} MB, once."
-        ));
-        ui.label(small(format!(
-            "{}. While it is used it takes about 700 MB of memory, given back after five idle minutes.",
-            model::BASED_ON
-        )));
-        ui.add_space(4.0);
-        if widgets::button(ui, "Download", widgets::Look::Main).clicked() {
-            match Download::start(&env) {
-                Ok(d) => ide.part::<Ai>().download = Some(d),
-                Err(e) => ide.note(Tone::Info, "Not now", &e),
-            }
-        }
+    if crate::client::server_program(&env).is_none() {
+        ui.label(
+            RichText::new(
+                "llama.cpp's server is missing: it comes with the IDE's package, or put llama-server on the PATH.",
+            )
+            .color(p.red),
+        );
     }
+    ui.add_space(8.0);
+    ui.label(RichText::new("Models").font(theme::semibold(13.0)).color(p.text));
+    ui.add_space(4.0);
+    let chosen = crate::assistant::chosen(ide).id;
+    let download = ide.part::<Ai>().download.clone();
+    for m in &model::MODELS {
+        let here = model::installed(&env, m);
+        let mb = m.size / 1_000_000;
+        widgets::popup_frame().fill(p.panel).inner_margin(10).show(ui, |ui| {
+            ui.set_width(ui.available_width().min(560.0));
+            ui.horizontal(|ui| {
+                let mut on = chosen == m.id;
+                if ui.radio(on, "").clicked() && !on {
+                    on = true;
+                    ide.settings.plugin.insert(crate::assistant::MODEL.into(), m.id.into());
+                    ide.save_settings();
+                }
+                ui.label(RichText::new(m.name).font(theme::semibold(13.0)).color(p.text));
+                if on {
+                    ui.label(small("used by the Assistant".into()));
+                }
+            });
+            ui.label(small(format!("{} · {}. {mb} MB.", m.by, m.license)));
+            ui.label(RichText::new(m.good_at).color(p.dim));
+            ui.add_space(4.0);
+            ui.horizontal(|ui| match &download {
+                Some(d) if std::ptr::eq(d.model, m) => {
+                    let done = d.done.load(Ordering::Relaxed) / 1_000_000;
+                    let (r, _) = ui.allocate_exact_size(vec2(200.0, 4.0), egui::Sense::hover());
+                    ui.painter().rect_filled(r, 2.0, p.line);
+                    let mut full = r;
+                    full.set_width((r.width() * d.part()).max(4.0));
+                    ui.painter().rect_filled(full, 2.0, p.accent);
+                    ui.label(small(format!("{done} of {mb} MB")));
+                    if widgets::button(ui, "Stop", widgets::Look::Plain).clicked() {
+                        d.cancel();
+                    }
+                }
+                _ if here => {
+                    ui.label(RichText::new("On this computer").color(p.green));
+                    if widgets::button(ui, "Remove", widgets::Look::Plain).clicked() {
+                        match model::remove(&env, m) {
+                            Ok(()) => ide.part::<Ai>().installed = None,
+                            Err(e) => ide.note(Tone::Error, "The model was not removed", &e),
+                        }
+                    }
+                }
+                _ => {
+                    ui.add_enabled_ui(download.is_none(), |ui| {
+                        if widgets::button(ui, "Download", widgets::Look::Main).clicked() {
+                            match Download::start(&env, m) {
+                                Ok(d) => ide.part::<Ai>().download = Some(d),
+                                Err(e) => ide.note(Tone::Info, "Not now", &e),
+                            }
+                        }
+                        if widgets::button(ui, "Use a File on This Computer…", widgets::Look::Plain).clicked() {
+                            choose_file(ide, m);
+                        }
+                    });
+                }
+            });
+        });
+        ui.add_space(6.0);
+    }
+    ui.label(small(format!(
+        "Kept in {}. The model in use stays in memory (the 1.5B model about 1.7 GB, the others under \
+         700 MB) and is given back after five idle minutes.",
+        env.short(&model::root(&env))
+    )));
     ui.add_space(12.0);
     let mut on = suggest_on(ide);
     if widgets::check(ui, &mut on, "Offer code for a comment as I type").changed() {
         ide.settings.plugin.insert(SUGGEST.into(), on.to_string());
+        ide.save_settings();
     }
     ui.add_space(4.0);
     ui.label(small(
-        "Write Comment: Ctrl+Alt+/. Write Code for the comment above the caret: Alt+\\. It is good at \
-         comments; its code is often wrong, so read it."
+        "Write Comment: Ctrl+Alt+/. Write Code for the comment above the caret: Alt+\\. Read what it \
+         writes before you keep it."
             .into(),
     ));
+}
+
+/// Takes the model from a .gguf file already on the computer, when it is the same.
+fn choose_file(ide: &mut Ide, m: &'static model::Model) {
+    let from = std::env::var_os("HOME").map_or_else(|| PathBuf::from("/"), PathBuf::from);
+    let dialog = daedalus_ui::dialogs::Folder::file("Use a Model File", "Use", &from, ".gguf", move |ide, path| {
+        let (env, path) = (ide.env.clone(), PathBuf::from(path));
+        ide.note(
+            Tone::Info,
+            &format!("Checking {}…", m.name),
+            "It reads the whole file once.",
+        );
+        ide.jobs.run(
+            move || model::take_from(&env, m, &path),
+            move |ide, r| {
+                ide.part::<Ai>().installed = None;
+                match r {
+                    Ok(()) => ide.note(
+                        Tone::Info,
+                        &format!("{} is ready", m.name),
+                        "It runs on this computer only.",
+                    ),
+                    Err(e) => ide.note(Tone::Error, "That file was not used", &e),
+                }
+            },
+        );
+    });
+    ide.dialogs.push(Box::new(dialog));
 }
