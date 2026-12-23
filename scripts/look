@@ -24,7 +24,8 @@ c=$home/.config/Daedalus/${PRODUCT:-Web1.0}; mkdir -p "$c"
 # DATA=folder: its files go into the user's data folder (XDG_DATA_HOME), linked, not copied.
 [ -n "${DATA:-}" ] && mkdir -p "$home/.data" && { cp -rl "$DATA"/. "$home/.data/" 2>/dev/null || cp -r "$DATA"/. "$home/.data/"; }
 if [ -z "${FRESH:-}" ]; then
-  printf 'started = true\n%s\n' "${SETTINGS:-}" >"$c/settings.toml"
+  # No update checks from pictures: they would ask GitHub each run.
+  printf 'started = true\ncheck_updates = false\n%s\n' "${SETTINGS:-}" >"$c/settings.toml"
   [ "$open" = - ] || printf '[projects."%s"]\ntrusted = true\n%s\n' "$(realpath "$open")" "${MEMORY:-}" >"$c/memory.toml"
 fi
 n=$((90 + $$ % 400)); export DISPLAY=:$n

@@ -613,6 +613,13 @@ pub fn all() -> Vec<Action> {
             let setup = crate::setup::Setup::new(i);
             i.dialogs.push(Box::new(setup));
         }),
+        a(
+            "check-updates",
+            "Check for Updates…",
+            "Help",
+            "",
+            crate::updates::check_now,
+        ),
         a("about", "About", "Help", "", |i| {
             i.dialogs.push(Box::new(dialogs::About))
         }),

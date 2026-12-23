@@ -295,6 +295,7 @@ impl Boot {
             Setup {
                 name: product.name,
                 version: product.version,
+                releases: product.releases,
                 about: product.about,
                 tile: product.tile,
                 tile_small: product.tile_small,

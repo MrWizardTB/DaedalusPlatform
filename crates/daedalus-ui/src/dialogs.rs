@@ -2446,7 +2446,7 @@ fn pages(ide: &Ide) -> Vec<Page> {
         page(
             "Appearance & Behavior",
             "System Settings",
-            "startup start open last project reopen splash screen saving save by itself autosave focus run",
+            "startup start open last project reopen splash screen saving save by itself autosave focus run updates check for updates new version release",
             Kind::System,
         ),
         page("", "Keymap", "keymap shortcuts keys keyboard", Kind::Keymap),
@@ -3241,6 +3241,13 @@ fn system(ui: &mut Ui, ide: &mut Ide) {
         ui,
         &mut s.autosave,
         "Save by itself when the IDE loses the focus and before a run",
+    );
+    ui.add_space(8.0);
+    name_label(ui, "Updates");
+    check(
+        ui,
+        &mut s.check_updates,
+        "Check once a day for a newer version (asks GitHub's release page; sends nothing else)",
     );
 }
 

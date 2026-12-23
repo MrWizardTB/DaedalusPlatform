@@ -206,6 +206,9 @@ pub struct Product {
     /// Its own folder for settings: "Web1.0".
     pub folder: &'static str,
     pub version: &'static str,
+    /// Its releases on GitHub, "owner/repository", for Check for Updates; empty when
+    /// it is not published.
+    pub releases: &'static str,
     /// What it is for, in one sentence.
     pub about: &'static str,
     pub accent: egui::Color32,

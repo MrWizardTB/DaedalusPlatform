@@ -32,6 +32,7 @@ mod shell;
 mod splash;
 pub mod svgview;
 pub mod theme;
+pub mod updates;
 mod welcome;
 pub mod widgets;
 mod windows;

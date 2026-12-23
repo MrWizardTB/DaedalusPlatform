@@ -137,6 +137,10 @@ pub struct Found {
 pub struct Ide {
     pub name: &'static str,
     pub version: &'static str,
+    /// Where its releases are: see `Product::releases`.
+    pub releases: &'static str,
+    /// Whether this run has looked for a newer version yet.
+    pub updates_asked: bool,
     pub about: &'static str,
     pub tile: &'static [u8],
     pub tile_small: &'static [u8],
@@ -239,6 +243,7 @@ pub struct Ide {
 pub struct Setup {
     pub name: &'static str,
     pub version: &'static str,
+    pub releases: &'static str,
     pub about: &'static str,
     pub tile: &'static [u8],
     pub tile_small: &'static [u8],
@@ -297,6 +302,8 @@ impl Ide {
         let mut ide = Self {
             name: s.name,
             version: s.version,
+            releases: s.releases,
+            updates_asked: false,
             about: s.about,
             tile: s.tile,
             tile_small: s.tile_small,
@@ -1654,6 +1661,7 @@ impl Ide {
             then(self);
         }
         crate::code::tick(self);
+        crate::updates::tick(self);
         if let Some(p) = self.active_path().filter(|p| self.seen.last() != Some(p)) {
             self.saw(&p);
         }
@@ -1724,6 +1732,7 @@ mod tests {
         let setup = Setup {
             name: "Test",
             version: "0",
+            releases: "",
             about: "",
             tile: &[],
             tile_small: &[],

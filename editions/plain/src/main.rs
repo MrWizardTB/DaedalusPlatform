@@ -10,6 +10,7 @@ fn main() {
         name: "Daedalus Plain",
         folder: "Plain1.0",
         version: env!("CARGO_PKG_VERSION"),
+        releases: "",
         about: "The Daedalus Platform alone: text, Git, the Terminal, no languages.",
         accent: Color32::from_rgb(0x8a, 0x8f, 0x98),
         tile: include_bytes!("../../../assets/brand/symbol.svg"),

@@ -59,6 +59,10 @@ pub struct Settings {
     pub final_newline: bool,
     /// Saves by itself when the window loses the focus and before a run.
     pub autosave: bool,
+    /// Once a day, whether the product's release page has a newer version.
+    pub check_updates: bool,
+    /// When that was last looked at, in seconds since 1970.
+    pub updates_checked: u64,
     pub reopen_project: bool,
     /// Where a project opens while another is open: "ask", "this" or "new" (window).
     pub open_project_in: String,
@@ -106,6 +110,8 @@ impl Default for Settings {
             trim_on_save: false,
             final_newline: true,
             autosave: true,
+            check_updates: true,
+            updates_checked: 0,
             reopen_project: true,
             open_project_in: "ask".into(),
             splash: true,
