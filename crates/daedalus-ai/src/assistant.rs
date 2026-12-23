@@ -737,7 +737,9 @@ fn ask_box(ui: &mut Ui, ide: &mut Ide, m: &'static Model) {
     ui.horizontal(|ui| {
         let models = model::installed_models(&ide.env);
         let names: Vec<String> = models.iter().map(|m| m.name.to_string()).collect();
-        if let Some(n) = widgets::dropdown(ui, Id::unique("ai model"), m.name, &names, 210.0)
+        // The model's whole name, with room left for Send.
+        let width = (ui.available_width() - 72.0).clamp(140.0, 280.0);
+        if let Some(n) = widgets::dropdown(ui, Id::unique("ai model"), m.name, &names, width)
             && let Some(pick) = models.get(n)
         {
             ide.settings.plugin.insert(MODEL.into(), pick.id.into());
