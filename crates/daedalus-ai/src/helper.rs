@@ -192,9 +192,13 @@ fn short_of_memory(m: &crate::model::Model) -> Option<String> {
 fn answer_one(stream: std::os::unix::net::UnixStream, held: &mut Held) {
     let mut line = String::new();
     let Ok(mut out) = stream.try_clone() else { return };
+    // A window sends its question at once; one that connects and says nothing (it
+    // ended, or it is not a window) does not keep the others waiting.
+    stream.set_read_timeout(Some(Duration::from_secs(5))).ok();
     if BufReader::new(&stream).read_line(&mut line).is_err() {
         return;
     }
+    stream.set_read_timeout(None).ok();
     let mut send = |r: &Reply| -> bool {
         serde_json::to_string(r).is_ok_and(|t| writeln!(out, "{t}").and_then(|_| out.flush()).is_ok())
     };

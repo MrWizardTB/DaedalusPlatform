@@ -47,12 +47,6 @@ impl Plugin for DaedalusAi {
     }
     fn register(&self, to: &mut Extensions) {
         to.windows.push(Box::new(crate::assistant::Assistant));
-        to.actions.push(
-            Action::new("ai-assistant", "AI Assistant", "View/Tool Windows", "", |i| {
-                i.toggle_window(crate::assistant::ID)
-            })
-            .icon("ai-assistant"),
-        );
         for (n, (label, question)) in crate::assistant::QUICK.into_iter().enumerate() {
             let id = ["ai-explain", "ai-problems", "ai-tests"][n];
             to.actions.push(

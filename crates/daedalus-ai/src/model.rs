@@ -118,6 +118,9 @@ pub fn take_from(env: &Env, m: &Model, from: &Path) -> Result<(), String> {
 }
 
 fn take_into(m: &Model, from: &Path, to: &Path) -> Result<(), String> {
+    // The file itself, not a link to it: a link moved into the models folder may no
+    // longer lead anywhere.
+    let from = &std::fs::canonicalize(from).map_err(|e| format!("{}: {e}", from.display()))?;
     let size = std::fs::metadata(from)
         .map_err(|e| format!("{}: {e}", from.display()))?
         .len();
@@ -209,7 +212,10 @@ impl Download {
         if std::fs::metadata(&part).is_ok_and(|f| f.len() > m.size) {
             std::fs::remove_file(&part).ok();
         }
-        self.fetch(env, &part)?;
+        // A part already whole (its check or its renaming was cut short) is only checked.
+        if std::fs::metadata(&part).map_or(true, |f| f.len() < m.size) {
+            self.fetch(env, &part)?;
+        }
         let sum = sha256(&part)?;
         if sum != m.sha256 {
             std::fs::remove_file(&part).ok();
