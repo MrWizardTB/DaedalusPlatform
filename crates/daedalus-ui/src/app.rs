@@ -307,6 +307,8 @@ impl Boot {
                 settings_pages: x.settings,
                 ticks: x.ticks,
                 editor_hooks: x.editor_hooks,
+                colors: x.colors,
+                pictures: x.pictures,
                 plugins: std::mem::take(&mut self.plugins),
             },
         );

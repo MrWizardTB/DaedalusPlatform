@@ -54,6 +54,25 @@ pub struct Extensions {
     /// Run at every frame, before anything is drawn.
     pub ticks: Vec<fn(&mut Ide)>,
     pub editor_hooks: Vec<EditorHook>,
+    pub colors: Vec<ColorFinder>,
+    /// The picture a place of a file names (`src="logo.png"`), shown when the mouse
+    /// rests on it.
+    pub pictures: Vec<PictureFinder>,
+}
+
+/// The picture file a place of a file names, if it names one.
+pub type PictureFinder = fn(&Ide, &crate::editor::Editor, usize) -> Option<std::path::PathBuf>;
+
+/// The colours in one line of a language (by its id): where (in bytes), and which.
+pub type ColorsInLine = fn(language: &str, line: &str) -> Vec<(std::ops::Range<usize>, egui::Color32)>;
+
+/// Colours written in code: a swatch beside the line, which opens a picker.
+#[derive(Clone, Copy)]
+pub struct ColorFinder {
+    /// The colours in one line of a language (by its id): where, and which.
+    pub find: ColorsInLine,
+    /// A colour written as `was` was written (#hex stays #hex).
+    pub write: fn(was: &str, color: egui::Color32) -> String,
 }
 
 /// A plugin's part in the editor that has the keyboard.

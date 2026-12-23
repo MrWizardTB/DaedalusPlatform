@@ -62,6 +62,8 @@ pub struct Hover {
     /// Asked for with the keyboard (Quick Documentation): stays until the caret
     /// leaves the word or Escape is pressed, wherever the mouse is.
     pub pinned: bool,
+    /// The picture the place names, shown with the rest.
+    pub picture: Option<PathBuf>,
 }
 
 /// The colours of some bytes, for one version of the text.
@@ -100,6 +102,9 @@ pub struct Editor {
     pub hints_of: u64,
     pub colors: Vec<lsp::ColorAt>,
     pub colors_for: Option<u64>,
+    /// The plugins' colour finders, set before lines are laid out: a line whose
+    /// colour has a swatch in the gutter needs no box beside the colour too.
+    pub color_finders: Vec<crate::ext::ColorFinder>,
     /// Who wrote each line of the last commit; the outer `None` means not read.
     pub blame: Option<Option<Vec<git::Blame>>>,
     pub find: Find,
@@ -301,6 +306,7 @@ impl Editor {
             hints_of: 0,
             colors: Vec::new(),
             colors_for: None,
+            color_finders: Vec::new(),
             blame: None,
             find: Find::default(),
             completing: None,

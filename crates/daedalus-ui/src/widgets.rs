@@ -603,6 +603,164 @@ pub fn swatch(ui: &mut Ui, color: Option<Color32>, on: bool, tip: &str) -> Respo
     resp.on_hover_text(tip)
 }
 
+/// A tab in a tool window's header that shows one of its views (no close button):
+/// the chosen one is underlined.
+pub fn header_tab(ui: &mut Ui, title: &str, on: bool) -> Response {
+    let p = theme::p();
+    let g = ui.painter().layout_no_wrap(title.into(), theme::ui(13.0), p.text);
+    let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + 20.0, crate::shell::HEAD), Sense::click());
+    if on {
+        ui.painter()
+            .hline(r.x_range(), r.bottom() - 1.5, Stroke::new(3.0, p.accent));
+    } else if resp.hovered() {
+        ui.painter().rect_filled(r.shrink2(vec2(0.0, 6.0)), 4.0, p.hover);
+    }
+    let color = if on || resp.hovered() { p.text } else { p.dim };
+    ui.painter()
+        .galley(pos2(r.left() + 10.0, r.center().y - g.size().y / 2.0), g, color);
+    if resp.has_focus() {
+        ui.painter()
+            .rect_stroke(r.shrink(3.0), 4.0, Stroke::new(1.5, p.focus), StrokeKind::Inside);
+    }
+    resp.widget_info(|| WidgetInfo::selected(Role::Tab, true, on, title));
+    resp
+}
+
+/// A colour chosen on a square of saturation and brightness, a strip of hue and, with
+/// `alpha`, a strip of opacity, or typed as its hex code. True when it changed.
+pub fn color_picker(ui: &mut Ui, color: &mut Color32, alpha: bool) -> bool {
+    use egui::ecolor::Hsva;
+    let p = theme::p();
+    let id = ui.scope_id().with("color picker");
+    // Kept between frames: a grey has no hue of its own, and the hue must survive
+    // dragging through one.
+    let mut hsva = ui
+        .data(|d| d.get_temp::<(Color32, Hsva)>(id))
+        .filter(|(c, _)| c == color)
+        .map_or_else(|| Hsva::from(*color), |(_, h)| h);
+    let before = *color;
+    let w = 220.0;
+    let edge = Stroke::new(1.0, p.edge);
+    let opaque = |h: f32, s: f32, v: f32| Color32::from(Hsva::new(h, s, v, 1.0));
+
+    // Saturation across, brightness down.
+    let (sq, r) = ui.allocate_exact_size(vec2(w, 150.0), Sense::click_and_drag());
+    let mut mesh = egui::Mesh::default();
+    const N: usize = 12;
+    for j in 0..=N {
+        for i in 0..=N {
+            let (s, v) = (i as f32 / N as f32, 1.0 - j as f32 / N as f32);
+            let at = pos2(sq.left() + s * sq.width(), sq.top() + (1.0 - v) * sq.height());
+            mesh.colored_vertex(at, opaque(hsva.h, s, v));
+            if i < N && j < N {
+                let k = (j * (N + 1) + i) as u32;
+                let row = (N + 1) as u32;
+                mesh.add_triangle(k, k + 1, k + row);
+                mesh.add_triangle(k + 1, k + row + 1, k + row);
+            }
+        }
+    }
+    ui.painter().add(egui::Shape::mesh(mesh));
+    ui.painter().rect_stroke(sq, 0.0, edge, StrokeKind::Outside);
+    if let Some(q) = r.interact_pointer_pos() {
+        hsva.s = ((q.x - sq.left()) / sq.width()).clamp(0.0, 1.0);
+        hsva.v = 1.0 - ((q.y - sq.top()) / sq.height()).clamp(0.0, 1.0);
+    }
+    let dot = pos2(sq.left() + hsva.s * sq.width(), sq.top() + (1.0 - hsva.v) * sq.height());
+    let ring = if hsva.v > 0.55 { Color32::BLACK } else { Color32::WHITE };
+    ui.painter().circle_stroke(dot, 5.0, Stroke::new(1.5, ring));
+    r.widget_info(|| WidgetInfo::labeled(Role::Slider, true, "Saturation and brightness"));
+
+    // A strip that moves `value` (0 to 1) along its length.
+    let strip = |ui: &mut Ui, value: &mut f32, color_at: &dyn Fn(f32) -> Color32, checkers: bool, name: &str| {
+        ui.add_space(8.0);
+        let (s, r) = ui.allocate_exact_size(vec2(w, 12.0), Sense::click_and_drag());
+        if checkers {
+            let mut x = s.left();
+            let mut odd = false;
+            while x < s.right() {
+                for (y, shade) in [(s.top(), odd), (s.center().y, !odd)] {
+                    let c = if shade {
+                        Color32::from_gray(200)
+                    } else {
+                        Color32::from_gray(150)
+                    };
+                    let cell = Rect::from_min_max(pos2(x, y), pos2((x + 6.0).min(s.right()), y + 6.0));
+                    ui.painter().rect_filled(cell, 0.0, c);
+                }
+                x += 6.0;
+                odd = !odd;
+            }
+        }
+        let mut mesh = egui::Mesh::default();
+        const M: usize = 24;
+        for i in 0..=M {
+            let t = i as f32 / M as f32;
+            let x = s.left() + t * s.width();
+            mesh.colored_vertex(pos2(x, s.top()), color_at(t));
+            mesh.colored_vertex(pos2(x, s.bottom()), color_at(t));
+            if i < M {
+                let k = (i * 2) as u32;
+                mesh.add_triangle(k, k + 1, k + 2);
+                mesh.add_triangle(k + 1, k + 3, k + 2);
+            }
+        }
+        ui.painter().add(egui::Shape::mesh(mesh));
+        ui.painter().rect_stroke(s, 0.0, edge, StrokeKind::Outside);
+        if let Some(q) = r.interact_pointer_pos() {
+            *value = ((q.x - s.left()) / s.width()).clamp(0.0, 1.0);
+        }
+        let x = s.left() + *value * s.width();
+        let knob = Rect::from_center_size(pos2(x, s.center().y), vec2(5.0, 16.0));
+        ui.painter().rect_filled(knob, 1.5, Color32::WHITE);
+        ui.painter()
+            .rect_stroke(knob, 1.5, Stroke::new(1.0, Color32::from_gray(60)), StrokeKind::Outside);
+        r.widget_info(|| WidgetInfo::labeled(Role::Slider, true, name));
+    };
+    strip(ui, &mut hsva.h, &|t| opaque(t, 1.0, 1.0), false, "Hue");
+    if alpha {
+        let (h, s, v) = (hsva.h, hsva.s, hsva.v);
+        strip(
+            ui,
+            &mut hsva.a,
+            &|t| Color32::from(Hsva::new(h, s, v, t)),
+            true,
+            "Opacity",
+        );
+    }
+
+    // The colour as it is now, and its code to type.
+    ui.add_space(10.0);
+    let typed_id = id.with("hex");
+    ui.horizontal(|ui| {
+        let (c, _) = ui.allocate_exact_size(vec2(32.0, 24.0), Sense::hover());
+        ui.painter().rect_filled(c, 4.0, Color32::from(hsva));
+        ui.painter().rect_stroke(c, 4.0, edge, StrokeKind::Inside);
+        ui.add_space(4.0);
+        let now = Color32::from(hsva);
+        let mut typed = ui
+            .data(|d| d.get_temp::<String>(typed_id))
+            .unwrap_or_else(|| theme::hex(now));
+        let resp = field(ui, typed_id.with("field"), &mut typed, "#rrggbb", w - 40.0);
+        if resp.changed()
+            && let Some(c) = theme::parse(typed.trim())
+        {
+            hsva = Hsva::from(c);
+        }
+        if !resp.has_focus() {
+            typed = theme::hex(Color32::from(hsva));
+        }
+        ui.data_mut(|d| d.insert_temp(typed_id, typed));
+    });
+
+    if !alpha {
+        hsva.a = 1.0;
+    }
+    *color = Color32::from(hsva);
+    ui.data_mut(|d| d.insert_temp(id, (*color, hsva)));
+    *color != before
+}
+
 /// The menu of a button, in the interface's colours wherever the button is drawn
 /// (the toolbar and the editor may have colours of their own).
 pub fn menu_of<R>(button: &Response, add: impl FnOnce(&mut Ui) -> R) -> Option<R> {

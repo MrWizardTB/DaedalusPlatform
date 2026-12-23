@@ -77,6 +77,51 @@ pub(crate) fn base64(b: &[u8]) -> String {
     out
 }
 
+/// A picture file (PNG, JPEG, GIF, WebP or SVG) small enough to fit `most` pixels each
+/// way, in its own shape, with its own width and height. Made again when the file
+/// changes. A drawing (SVG) is scaled to fit; a photo is never made larger.
+pub fn thumbnail(ctx: &egui::Context, path: &Path, most: u32) -> Option<(TextureHandle, (u32, u32))> {
+    let stamp = path.metadata().and_then(|m| m.modified()).ok();
+    let id = egui::Id::unique(("thumbnail", path, most, stamp));
+    if let Some(t) = ctx.data(|d| d.get_temp::<Option<(TextureHandle, (u32, u32))>>(id)) {
+        return t;
+    }
+    let made = (|| {
+        let drawing = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg"));
+        let (svg, size, k) = if drawing {
+            if path.metadata().ok()?.len() > MAX_SIZE {
+                return None;
+            }
+            let b = std::fs::read(path).ok()?;
+            let s = resvg::usvg::Tree::from_data(&b, &resvg::usvg::Options::default())
+                .ok()?
+                .size();
+            let size = (s.width().round().max(1.0) as u32, s.height().round().max(1.0) as u32);
+            (b, size, most as f32 / size.0.max(size.1) as f32)
+        } else {
+            let p = Picture::open(path)?;
+            let (w, h) = p.size;
+            let svg = format!(
+                "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}\" height=\"{h}\"><image width=\"{w}\" height=\"{h}\" href=\"data:image/{};base64,{}\"/></svg>",
+                p.kind,
+                base64(&p.bytes)
+            );
+            (svg.into_bytes(), p.size, (most as f32 / w.max(h) as f32).min(1.0))
+        };
+        let px = (
+            ((size.0 as f32 * k).round() as u32).max(1),
+            ((size.1 as f32 * k).round() as u32).max(1),
+        );
+        let image = icons::rasterize(&svg, px, false)?;
+        Some((
+            ctx.load_texture(path.to_string_lossy(), image, TextureOptions::LINEAR),
+            size,
+        ))
+    })();
+    ctx.data_mut(|d| d.insert_temp(id, made.clone()));
+    made
+}
+
 impl Picture {
     pub fn open(path: &Path) -> Option<Self> {
         let ext = path.extension()?.to_str()?.to_lowercase();

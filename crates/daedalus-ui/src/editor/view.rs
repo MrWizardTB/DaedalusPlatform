@@ -8,7 +8,7 @@ use daedalus_platform::git::{self, LineMark};
 use daedalus_platform::lsp::Severity;
 use daedalus_platform::syntax::Token;
 use daedalus_platform::text::ops::{self, Motion};
-use daedalus_platform::text::{Caret, Carets};
+use daedalus_platform::text::{Caret, Carets, Edit, EditKind};
 use egui::emath::GuiRounding as _;
 use egui::text::{CCursor, CharIndex, LayoutJob, TextFormat};
 use egui::{
@@ -237,6 +237,7 @@ fn text_area(ui: &mut Ui, ed: &mut Editor, ide: &mut Ide, body: Rect) {
         Vec::new()
     };
     color_tokens(ed, from, to);
+    ed.color_finders.clone_from(&ide.colors);
     // One entry for each row on the screen; a wrapped line has several.
     let rows: Vec<(usize, Line)> = lines
         .iter()
@@ -723,7 +724,10 @@ fn line(ui: &Ui, ed: &Editor, l: usize, y: f32, m: &Metrics, starts: &[usize], i
         let label: String = h.label.trim().chars().take(40).collect();
         hints.push((byte, format!(" {label} "), p.dim));
     }
-    for c in ed.colors.iter().filter(|c| c.pos.line == l) {
+    // The gutter shows this line's colour and opens the picker: no box here too.
+    let lang = ed.language_at(rope.line_to_char(l));
+    let in_gutter = lang.is_some_and(|lang| ed.color_finders.iter().any(|f| !(f.find)(lang.id, &text).is_empty()));
+    for c in ed.colors.iter().filter(|c| c.pos.line == l && !in_gutter) {
         let col = c.pos.at(&ed.buffer) - rope.line_to_char(l);
         let byte = text.char_indices().nth(col).map_or(text.len(), |c| c.0);
         let [r, g, b, a] = c.rgba;
@@ -978,7 +982,11 @@ fn gutter_marks(
             ui.painter()
                 .text(c, Align2::RIGHT_CENTER, (l + 1).to_string(), theme::mono(m.size), color);
         }
-        if line.start == 0 && ed.folds.contains_key(l) && (over.is_some() || ed.folded.contains(l)) {
+        let folding = line.start == 0 && ed.folds.contains_key(l) && (over.is_some() || ed.folded.contains(l));
+        if line.start == 0 && !folding {
+            swatch(ui, ed, ide, *l, pos2(fold_x, c.y));
+        }
+        if folding {
             let icon = if ed.folded.contains(l) {
                 "chevron-right"
             } else {
@@ -1481,9 +1489,11 @@ fn hover(
         ed.hover.asked = true;
         let pos = ed.hover.pos;
         code::hover(ide, ed, pos);
+        ed.hover.picture = ide.pictures.clone().iter().find_map(|f| f(ide, ed, pos));
     }
     let problems: Vec<_> = ed.problems_at(ed.hover.pos).into_iter().cloned().collect();
-    if problems.is_empty() && ed.hover.text.is_empty() {
+    let picture = ed.hover.picture.clone();
+    if problems.is_empty() && ed.hover.text.is_empty() && picture.is_none() {
         return;
     }
     let (l, col) = ed.buffer.line_col(ed.hover.pos);
@@ -1529,8 +1539,14 @@ fn hover(
                         ui.label(egui::RichText::new(ide.keys_of("fixes")).color(p.dim));
                     });
                 }
-                if !text.is_empty() {
+                if let Some(file) = &picture {
                     if !problems.is_empty() {
+                        ui.separator();
+                    }
+                    picture_of(ui, file);
+                }
+                if !text.is_empty() {
+                    if !problems.is_empty() || picture.is_some() {
                         ui.separator();
                     }
                     egui::ScrollArea::vertical()
@@ -1540,6 +1556,110 @@ fn hover(
                 }
             });
         });
+}
+
+/// A picture a file names, fitted in 240 points, with its name, width, height and size.
+fn picture_of(ui: &mut Ui, file: &std::path::Path) {
+    let p = theme::p();
+    let ppp = ui.pixels_per_point();
+    let shown = crate::picture::thumbnail(ui.ctx(), file, (240.0 * ppp).round() as u32);
+    let mut about = file
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    match &shown {
+        Some((t, (w, h))) => {
+            let [tw, th] = t.resolution();
+            let (r, _) = ui.allocate_exact_size(vec2(tw as f32 / ppp, th as f32 / ppp), Sense::hover());
+            ui.painter().image(
+                t.id(),
+                r,
+                Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                Color32::WHITE,
+            );
+            about.push_str(&format!(", {w}×{h}"));
+        }
+        None => {
+            ui.label(egui::RichText::new("This picture cannot be shown.").color(p.dim));
+        }
+    }
+    let bytes = std::fs::metadata(file).map(|m| m.len()).unwrap_or(0);
+    if bytes >= 1024 * 1024 {
+        about.push_str(&format!(", {:.1} MB", bytes as f64 / 1048576.0));
+    } else {
+        about.push_str(&format!(", {} KB", bytes.div_ceil(1024)));
+    }
+    ui.label(egui::RichText::new(about).font(theme::ui(12.0)).color(p.dim));
+}
+
+/// The swatch of the first colour written on a line, in the gutter; clicked, a picker
+/// that writes the colour back as it was written.
+fn swatch(ui: &mut Ui, ed: &mut Editor, ide: &mut Ide, l: usize, at: Pos2) {
+    if ide.colors.is_empty() {
+        return;
+    }
+    let start = ed.buffer.pos(l, 0);
+    let Some(lang) = ed.language_at(start) else {
+        return;
+    };
+    let text = ed.buffer.line_text(l);
+    if text.len() > 2000 {
+        return;
+    }
+    let found = ide
+        .colors
+        .iter()
+        .enumerate()
+        .find_map(|(i, f)| (f.find)(lang.id, &text).into_iter().next().map(|(r, c)| (i, r, c)));
+    let Some((finder, range, color)) = found else { return };
+    let p = theme::p();
+    let r = Rect::from_center_size(at, vec2(11.0, 11.0));
+    ui.painter().rect_filled(r, 2.0, color);
+    ui.painter()
+        .rect_stroke(r, 2.0, Stroke::new(1.0, p.edge), egui::StrokeKind::Outside);
+    let id = Id::unique(("swatch", &ed.path, ed.view));
+    let resp = ui
+        .interact(r.expand(2.0), id.with(l), Sense::click())
+        .on_hover_text("Choose a colour");
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Choose a colour"));
+    // Open: the line and the place of the colour in it, as it is now.
+    let open = ui.data(|d| d.get_temp::<(usize, usize, usize)>(id));
+    if resp.clicked() {
+        ui.data_mut(|d| d.insert_temp(id, (l, range.start, range.end)));
+    }
+    let Some((ol, from, to)) = open.filter(|o| o.0 == l) else {
+        return;
+    };
+    let mut now = color;
+    let _ui = theme::on(theme::Surface::Ui);
+    let area = Area::new(id.with("picker"))
+        .order(Order::Foreground)
+        // Under the line, so the colour stays in sight as it is written.
+        .fixed_pos(pos2(r.left(), r.bottom() + 8.0))
+        .constrain(true)
+        .show(ui.ctx(), |ui| {
+            widgets::popup_frame().inner_margin(12).show(ui, |ui| {
+                widgets::color_picker(ui, &mut now, true);
+            });
+        });
+    let away = area.response.clicked_elsewhere() && !resp.clicked();
+    if away || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        ui.data_mut(|d| d.remove::<(usize, usize, usize)>(id));
+        return;
+    }
+    if now != color && to <= text.len() && text.is_char_boundary(from) && text.is_char_boundary(to) {
+        let was = &text[from..to];
+        let new = (ide.colors[finder].write)(was, now);
+        // The finder counts bytes; the buffer counts characters.
+        let at = ed.buffer.pos(ol, text[..from].chars().count());
+        let end = at + was.chars().count();
+        let syntaxes = ide.syntaxes.clone();
+        // Dragging in the picker is one step of Undo, as typing is.
+        ed.edit(&syntaxes, |b, c, _| {
+            b.apply(vec![Edit::new(at..end, new.clone())], c, EditKind::Typing);
+        });
+        ui.data_mut(|d| d.insert_temp(id, (ol, from, from + new.len())));
+    }
 }
 
 /// Completion, parameter info and fixes at the caret.

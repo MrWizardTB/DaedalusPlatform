@@ -160,6 +160,8 @@ pub struct Ide {
     pub settings_pages: Vec<SettingsPage>,
     pub ticks: Vec<fn(&mut Ide)>,
     pub editor_hooks: Vec<crate::ext::EditorHook>,
+    pub colors: Vec<crate::ext::ColorFinder>,
+    pub pictures: Vec<crate::ext::PictureFinder>,
     /// What plugins keep from frame to frame, one value of each type: see `part`.
     parts: HashMap<TypeId, Box<dyn Any>>,
     /// The themes to choose from.
@@ -249,6 +251,8 @@ pub struct Setup {
     pub settings_pages: Vec<SettingsPage>,
     pub ticks: Vec<fn(&mut Ide)>,
     pub editor_hooks: Vec<crate::ext::EditorHook>,
+    pub colors: Vec<crate::ext::ColorFinder>,
+    pub pictures: Vec<crate::ext::PictureFinder>,
     pub plugins: Vec<crate::plugins::PluginInfo>,
 }
 
@@ -313,6 +317,8 @@ impl Ide {
             settings_pages: s.settings_pages,
             ticks: s.ticks,
             editor_hooks: s.editor_hooks,
+            colors: s.colors,
+            pictures: s.pictures,
             parts: HashMap::new(),
             looks,
             plugins: s.plugins,
@@ -1730,6 +1736,8 @@ mod tests {
             settings_pages: Vec::new(),
             ticks: Vec::new(),
             editor_hooks: Vec::new(),
+            colors: Vec::new(),
+            pictures: Vec::new(),
             plugins: Vec::new(),
         };
         let (a, b) = (root.join("a.txt"), root.join("b.txt"));
