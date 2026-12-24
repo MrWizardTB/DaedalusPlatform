@@ -607,6 +607,10 @@ impl NewProject {
     /// The runtime chosen, when it is not the one found first (that one is on the
     /// PATH anyway).
     fn chosen_programs(&self) -> Option<PathBuf> {
+        // Only a framework's project is made with it; the choice stays hidden otherwise.
+        if !matches!(self.start, Start::Generator(_)) {
+            return None;
+        }
         let first = self.runtimes.as_ref()?.first()?;
         self.programs.clone().filter(|p| *p != first.1)
     }
@@ -618,23 +622,19 @@ impl NewProject {
         if found.is_empty() {
             return;
         }
-        let names: Vec<(String, String)> = found
+        let names: Vec<String> = found
             .iter()
-            .enumerate()
-            .map(|(i, (name, dir))| (i.to_string(), format!("{name}  {}", ide.env.short(dir))))
+            .map(|(name, dir)| format!("{name}    {}", ide.env.short(dir)))
             .collect();
-        let all: Vec<(&str, &str)> = names.iter().map(|(i, n)| (i.as_str(), n.as_str())).collect();
         let at = self
             .programs
             .as_ref()
             .and_then(|p| found.iter().position(|f| f.1 == *p))
-            .unwrap_or(0)
-            .to_string();
-        let mut v: &str = all.iter().find(|a| a.0 == at).map_or("0", |a| a.0);
-        let was = v;
-        labeled(ui, r.name, |ui| choice(ui, &mut v, &all));
-        if v != was
-            && let Some(f) = v.parse::<usize>().ok().and_then(|i| found.get(i))
+            .unwrap_or(0);
+        let now = names[at].clone();
+        let id = Id::unique("new project runtime");
+        if let Some(i) = labeled(ui, r.name, |ui| crate::widgets::dropdown(ui, id, &now, &names, 360.0))
+            && let Some(f) = found.get(i)
         {
             self.programs = Some(f.1.clone());
         }
