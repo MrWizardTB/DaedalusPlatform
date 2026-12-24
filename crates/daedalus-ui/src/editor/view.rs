@@ -1275,6 +1275,7 @@ fn mouse(
 
 fn keyboard(ui: &Ui, ed: &mut Editor, ide: &mut Ide) {
     let s = ide.syntaxes.clone();
+    ed.follow_settings(&ide.settings);
     let events = ui.input(|i| i.events.clone());
     let page = ed.page();
     for e in events {
@@ -1333,6 +1334,18 @@ fn press(ed: &mut Editor, ide: &mut Ide, key: Key, m: Modifiers, page: usize) {
             Key::ArrowUp => return c.at = (c.at + n - 1) % n,
             Key::PageDown => return c.at = (c.at + 8).min(n - 1),
             Key::PageUp => return c.at = c.at.saturating_sub(8),
+            // An abbreviation typed whole is the template, not a word of the list.
+            Key::Tab if !m.shift && ide.settings.tab_expands && ed.expand_template(&s, &ide.live_templates()) => {
+                ed.completing = None;
+                return;
+            }
+            // While a live template is filled in, Tab goes on to its next place;
+            // Enter still takes the word from the list.
+            Key::Tab if ed.stops.is_some() => {
+                ed.completing = None;
+                ed.next_stop(m.shift);
+                return;
+            }
             Key::Enter | Key::Tab if !m.shift => return code::accept(ide, ed),
             Key::Escape => return ed.completing = None,
             _ => {}
@@ -1354,7 +1367,9 @@ fn press(ed: &mut Editor, ide: &mut Ide, key: Key, m: Modifiers, page: usize) {
         Key::ArrowDown => go(ed, Motion::Down(1)),
         Key::PageUp => go(ed, Motion::Up(page)),
         Key::PageDown => go(ed, Motion::Down(page)),
-        Key::Home => go(ed, if word { Motion::DocStart } else { Motion::LineStart }),
+        Key::Home if word => go(ed, Motion::DocStart),
+        Key::Home if ide.settings.smart_home => go(ed, Motion::LineStart),
+        Key::Home => go(ed, Motion::LineFirst),
         Key::End => go(ed, if word { Motion::DocEnd } else { Motion::LineEnd }),
         Key::Enter if m.shift => {
             ed.moves(|b, c| ops::move_carets(b, c, Motion::LineEnd, false));
@@ -1364,9 +1379,11 @@ fn press(ed: &mut Editor, ide: &mut Ide, key: Key, m: Modifiers, page: usize) {
             ed.completing = None;
             ed.edit(&s, ops::newline);
         }
+        Key::Tab if ed.next_stop(m.shift) => {}
         Key::Tab if m.shift => ed.edit(&s, ops::unindent),
         Key::Tab => {
-            if !ed.expand(&s) {
+            let expands = ide.settings.tab_expands;
+            if !(expands && (ed.expand_template(&s, &ide.live_templates()) || ed.expand(&s))) {
                 ed.edit(&s, ops::indent);
             }
         }
@@ -1397,7 +1414,8 @@ fn press(ed: &mut Editor, ide: &mut Ide, key: Key, m: Modifiers, page: usize) {
             });
         }
         Key::Escape => {
-            if ed.hover.pinned {
+            if ed.stops.take().is_some() {
+            } else if ed.hover.pinned {
                 ed.hover = super::Hover::default();
             } else if ed.signature.take().is_some() {
             } else if ed.carets.count() > 1 || ed.carets.primary().has_selection() {

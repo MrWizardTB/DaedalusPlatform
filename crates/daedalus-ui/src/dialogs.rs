@@ -597,7 +597,15 @@ pub fn new_file(ide: &mut Ide, dir: Option<PathBuf>, folder: bool) {
                 );
                 ide.reveal = Some(path.clone());
                 if !folder {
+                    // As Settings › File Encodings or .editorconfig says.
+                    let (start, crlf) = crate::settings_pages::new_file_start(ide, &path);
+                    if !start.is_empty() {
+                        std::fs::write(&path, &start).ok();
+                    }
                     ide.open(&path);
+                    if crlf && let Some(e) = ide.editor_of(&path) {
+                        e.buffer.set_crlf(true);
+                    }
                 }
                 ide.files_changed();
             }
@@ -2806,8 +2814,14 @@ enum Kind {
     System,
     Keymap,
     Editor,
+    CodeEditing,
     Font,
     Scheme,
+    CodeStyle,
+    Encodings,
+    LiveTemplates,
+    FileTypes,
+    InlayHints,
     OnSave,
     Plugins,
     Git,
@@ -2819,6 +2833,8 @@ enum Kind {
 /// A page of Settings, listed under its group as WebStorm does.
 struct Page {
     group: &'static str,
+    /// The page it is listed under, folded with it: Code Style › JavaScript.
+    parent: &'static str,
     name: &'static str,
     /// What the search finds it by, besides its name: the words of its settings.
     words: &'static str,
@@ -2828,6 +2844,7 @@ struct Page {
 fn pages(ide: &Ide) -> Vec<Page> {
     let page = |group, name, words, kind| Page {
         group,
+        parent: "",
         name,
         words,
         kind,
@@ -2856,6 +2873,12 @@ fn pages(ide: &Ide) -> Vec<Page> {
         ),
         page(
             "Editor",
+            "Code Editing",
+            "brackets quotes close pair pairs surround selection home caret tab expand abbreviation emmet typing",
+            Kind::CodeEditing,
+        ),
+        page(
+            "Editor",
             "Font",
             "font fonts family size line height text code ligatures monospaced folder installed fallback letters missing chinese japanese korean cjk",
             Kind::Font,
@@ -2865,6 +2888,36 @@ fn pages(ide: &Ide) -> Vec<Page> {
             "Color Scheme",
             "colours colors scheme code keyword string comment syntax highlighting editor theme",
             Kind::Scheme,
+        ),
+        page(
+            "Editor",
+            "Code Style",
+            "code style indent indentation spaces tabs tab size width line length wrap editorconfig separator lf crlf final newline trim quotes semicolons",
+            Kind::CodeStyle,
+        ),
+        page(
+            "Editor",
+            "File Encodings",
+            "encoding encodings utf-8 utf8 bom byte order mark line separator lf crlf new files",
+            Kind::Encodings,
+        ),
+        page(
+            "Editor",
+            "Live Templates",
+            "live templates snippets abbreviation abbreviations tab log console expand code",
+            Kind::LiveTemplates,
+        ),
+        page(
+            "Editor",
+            "File Types",
+            "file types associations patterns extensions language open as ignored ignore hide files folders",
+            Kind::FileTypes,
+        ),
+        page(
+            "Editor",
+            "Inlay Hints",
+            "inlay hints types parameter names parameters enum values return types",
+            Kind::InlayHints,
         ),
         page(
             "Editor",
@@ -2881,10 +2934,29 @@ fn pages(ide: &Ide) -> Vec<Page> {
         ),
     ];
     for (i, p) in ide.settings_pages.iter().enumerate() {
-        all.push(page(p.group, p.name, p.words, Kind::Plugin(i)));
+        // "Code Style › JavaScript": a page of a plugin under one of the IDE's.
+        let (parent, name) = p.name.split_once(" › ").unwrap_or(("", p.name));
+        all.push(Page {
+            parent,
+            ..page(p.group, name, p.words, Kind::Plugin(i))
+        });
     }
     all.push(page("Tools", "Terminal", "terminal shell login", Kind::Terminal));
     all
+}
+
+/// How tall a page of Settings is: the dialog is about 720 high where the screen allows.
+pub fn page_height(ctx: &egui::Context) -> f32 {
+    (ctx.content_rect().height() - 200.0).clamp(140.0, 560.0)
+}
+
+/// The key a folded group or page is remembered by.
+fn fold_key(group: &str, page: &str) -> String {
+    if page.is_empty() {
+        group.to_string()
+    } else {
+        format!("{group}/{page}")
+    }
 }
 
 impl Settings {
@@ -2952,10 +3024,17 @@ impl Dialog for Settings {
                 .unwrap_or(shown[0]);
         }
         let (mut ok, mut apply, mut cancel) = (false, false, false);
-        let width = (ui.ctx().content_rect().width() - 60.0).min(900.0);
-        let side = 210.0;
+        let width = (ui.ctx().content_rect().width() - 60.0).min(1100.0);
+        let side = if width > 900.0 { 250.0 } else { 210.0 };
         // Short windows and large sizes keep OK and Cancel on the screen.
-        let tall = (ui.ctx().content_rect().height() - 200.0).clamp(140.0, 450.0);
+        let tall = page_height(ui.ctx());
+        // While searching every group is open, so what was found shows.
+        let closed: Vec<String> = if words.is_empty() {
+            ide.memory.settings_closed.clone()
+        } else {
+            Vec::new()
+        };
+        let mut toggle: Option<String> = None;
         let keep = modal(ui, "settings", width, "Settings", |ui| {
             let p = theme::p();
             // As in WebStorm: a line between the pages and the page, from the title down to
@@ -2983,15 +3062,11 @@ impl Dialog for Settings {
                             for &i in &shown {
                                 let page = &all[i];
                                 if !page.group.is_empty() && page.group != group {
-                                    // The group, open, with its pages under it; a click opens the first.
+                                    // The group, with its pages under it unless it is folded.
+                                    let open = !closed.contains(&fold_key(page.group, ""));
                                     let (r, resp) = row(ui, 28.0, false, page.group);
-                                    icons::mono(
-                                        ui.painter(),
-                                        "chevron-down",
-                                        pos2(r.left() + 16.0, r.center().y),
-                                        12.0,
-                                        p.dim,
-                                    );
+                                    let arrow = if open { "chevron-down" } else { "chevron-right" };
+                                    icons::mono(ui.painter(), arrow, pos2(r.left() + 16.0, r.center().y), 12.0, p.dim);
                                     ui.painter().text(
                                         pos2(r.left() + 28.0, r.center().y),
                                         Align2::LEFT_CENTER,
@@ -3000,13 +3075,38 @@ impl Dialog for Settings {
                                         p.text,
                                     );
                                     if resp.clicked() {
-                                        self.page = i;
-                                        self.listening = None;
+                                        toggle = Some(fold_key(page.group, ""));
+                                        // Opening a group shows its first page.
+                                        if !open && all[self.page.min(all.len() - 1)].group != page.group {
+                                            self.page = i;
+                                            self.listening = None;
+                                        }
                                     }
                                 }
                                 group = page.group;
-                                let indent = if page.group.is_empty() { 16.0 } else { 40.0 };
+                                if !page.group.is_empty() && closed.contains(&fold_key(page.group, "")) {
+                                    continue;
+                                }
+                                if !page.parent.is_empty() && closed.contains(&fold_key(page.group, page.parent)) {
+                                    continue;
+                                }
+                                let children = all.iter().any(|c| c.group == page.group && c.parent == page.name);
+                                let mut indent = if page.group.is_empty() { 16.0 } else { 40.0 };
+                                if !page.parent.is_empty() {
+                                    indent += 16.0;
+                                }
                                 let (r, resp) = row(ui, 28.0, i == self.page, page.name);
+                                if children {
+                                    // Its own arrow folds the pages under it; the name opens it.
+                                    let open = !closed.contains(&fold_key(page.group, page.name));
+                                    let arrow = if open { "chevron-down" } else { "chevron-right" };
+                                    let at = pos2(r.left() + indent - 12.0, r.center().y);
+                                    icons::mono(ui.painter(), arrow, at, 12.0, p.dim);
+                                    let hit = Rect::from_center_size(at, vec2(18.0, r.height()));
+                                    if resp.clicked() && resp.interact_pointer_pos().is_some_and(|q| hit.contains(q)) {
+                                        toggle = Some(fold_key(page.group, page.name));
+                                    }
+                                }
                                 ui.painter().text(
                                     pos2(r.left() + indent, r.center().y),
                                     Align2::LEFT_CENTER,
@@ -3014,7 +3114,7 @@ impl Dialog for Settings {
                                     theme::ui(13.0),
                                     p.text,
                                 );
-                                if resp.clicked() {
+                                if resp.clicked() && toggle.is_none() {
                                     self.page = i;
                                     self.listening = None;
                                 }
@@ -3053,6 +3153,12 @@ impl Dialog for Settings {
                                 Kind::System => system(ui, ide),
                                 Kind::Keymap => self.keymap(ui, ide),
                                 Kind::Editor => editor(ui, ide),
+                                Kind::CodeEditing => crate::settings_pages::code_editing(ui, ide),
+                                Kind::CodeStyle => crate::settings_pages::code_style(ui, ide),
+                                Kind::Encodings => crate::settings_pages::encodings(ui, ide),
+                                Kind::LiveTemplates => crate::settings_pages::live_templates(ui, ide),
+                                Kind::FileTypes => crate::settings_pages::file_types(ui, ide),
+                                Kind::InlayHints => crate::settings_pages::inlay_hints(ui, ide),
                                 Kind::Font => font(ui, ide),
                                 Kind::Scheme => scheme(ui, ide),
                                 Kind::OnSave => on_save(ui, ide),
@@ -3075,7 +3181,7 @@ impl Dialog for Settings {
             ui.painter().vline(left + side + 9.0, top..=low, edge);
             ui.painter().hline(left - 20.0..=left + width - 20.0, low, edge);
             // Changes show at once; Cancel puts back what was there, OK and Apply keep them.
-            let changed = ide.settings != kept || self.git_changed();
+            let changed = ide.settings != kept || self.git_changed() || !ide.settings_files.is_empty();
             buttons(ui, |ui| {
                 ok = button(ui, "OK", Look::Main).clicked();
                 ui.add_enabled_ui(changed, |ui| {
@@ -3084,6 +3190,21 @@ impl Dialog for Settings {
                 cancel = button(ui, "Cancel", Look::Plain).clicked();
             });
         });
+        if let Some(key) = toggle {
+            let c = &mut ide.memory.settings_closed;
+            if let Some(at) = c.iter().position(|k| *k == key) {
+                c.remove(at);
+            } else {
+                c.push(key);
+            }
+            ide.memory.save(&ide.env.config).ok();
+        }
+        if (apply || ok)
+            && let Err(e) = crate::settings_pages::write_files(ide)
+        {
+            ok = false;
+            ide.note(Tone::Error, "A file of the settings was not written", &e);
+        }
         if apply && self.write_git(ide) {
             self.kept = Some(ide.settings.clone());
         }
@@ -3095,6 +3216,7 @@ impl Dialog for Settings {
         // Closed without OK (Cancel, Escape, the cross): as it was; Git's draft is not written.
         if (cancel || !keep) && !ok {
             ide.settings = kept;
+            ide.settings_files.clear();
         }
         if ide.settings != before {
             ide.apply_look();
@@ -3821,7 +3943,7 @@ fn terminal(ui: &mut Ui, ide: &mut Ide) {
 
 fn plugins(ui: &mut Ui, ide: &mut Ide) {
     // As tall as the Settings page it is in, so only its own parts scroll.
-    let height = (ui.ctx().content_rect().height() - 200.0).clamp(140.0, 450.0) - 16.0;
+    let height = page_height(ui.ctx()) - 16.0;
     crate::plugins::page(ui, ide, height);
 }
 

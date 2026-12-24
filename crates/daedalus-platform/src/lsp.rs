@@ -860,6 +860,8 @@ pub struct InlayHint {
     pub label: String,
     pub before: bool,
     pub after: bool,
+    /// 1 a type, 2 a parameter's name, 0 anything else.
+    pub kind: u8,
 }
 
 pub fn inlay_hints(v: &Value) -> Vec<InlayHint> {
@@ -873,6 +875,7 @@ pub fn inlay_hints(v: &Value) -> Vec<InlayHint> {
             },
             before: h["paddingLeft"].as_bool().unwrap_or(false),
             after: h["paddingRight"].as_bool().unwrap_or(false),
+            kind: h["kind"].as_u64().filter(|k| *k <= 2).unwrap_or(0) as u8,
         })
         // The name of "all the others" says nothing about a value.
         .filter(|h| !h.label.starts_with("..."))

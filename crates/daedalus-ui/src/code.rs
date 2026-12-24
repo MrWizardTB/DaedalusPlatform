@@ -593,13 +593,18 @@ fn answer(ide: &mut Ide, i: usize, why: Ask, result: Result<Value, String>) {
         }
         Ask::ResolveFix => run_fix(ide, i, &v),
         Ask::Hints { path, version, line } => {
+            let mask = hint_mask(&ide.settings);
             if let Some(e) = ide.editor_of(&path)
                 && e.buffer.version() == version
                 && e.hints_for == Some((version, line))
             {
                 let lines = hint_lines(line, e.buffer.len_lines());
                 let same = e.hints_of == version;
-                merge_hints(&mut e.hints, same, lines, lsp::inlay_hints(&v));
+                let wanted = lsp::inlay_hints(&v)
+                    .into_iter()
+                    .filter(|h| mask & (1 << h.kind) != 0)
+                    .collect();
+                merge_hints(&mut e.hints, same, lines, wanted);
                 e.hints_of = version;
             }
         }
@@ -1380,8 +1385,22 @@ fn merge_hints(had: &mut Vec<lsp::InlayHint>, same_text: bool, (from, to): (usiz
     had.sort_by_key(|h| (h.pos.line, h.pos.unit));
 }
 
+/// The kinds of hints shown, as bits by [`lsp::InlayHint::kind`].
+fn hint_mask(s: &daedalus_platform::settings::Settings) -> u8 {
+    u8::from(s.hint_other) | u8::from(s.hint_types) << 1 | u8::from(s.hint_parameters) << 2
+}
+
 /// Types and parameter names for the lines in view.
 fn hints(ide: &mut Ide) {
+    // Other kinds chosen: the hints are asked for again.
+    let mask = hint_mask(&ide.settings);
+    if let Some(e) = ide.editor_mut()
+        && e.hints_mask != mask
+    {
+        e.hints.clear();
+        e.hints_for = None;
+        e.hints_mask = mask;
+    }
     if !ide.settings.inlay_hints {
         if let Some(e) = ide.editor_mut() {
             e.hints.clear();
@@ -1522,6 +1541,7 @@ mod tests {
             label: format!(": {line}"),
             before: false,
             after: false,
+            kind: 1,
         }
     }
 

@@ -79,6 +79,34 @@ pub struct Settings {
     pub keymap: BTreeMap<String, String>,
     /// Settings of plugins, by "plugin.key".
     pub plugin: BTreeMap<String, String>,
+    /// Editor › Code Editing: brackets and quotes closed as they are typed.
+    pub pair_brackets: bool,
+    pub pair_quotes: bool,
+    /// A bracket or quote typed over a selection goes around it.
+    pub surround_selection: bool,
+    /// Home goes to the first letter of the line, then to its start.
+    pub smart_home: bool,
+    /// Tab makes a live template or an abbreviation into code.
+    pub tab_expands: bool,
+    /// Editor › Inlay Hints, by kind.
+    pub hint_types: bool,
+    pub hint_parameters: bool,
+    pub hint_other: bool,
+    /// Editor › Code Style: one level of indentation where neither .editorconfig nor
+    /// the file says: "" (as the file is written), "2", "4", "8" or "tab".
+    pub indent: String,
+    /// Editor › File Types: name patterns ("*.mdx") and the language they open as.
+    pub file_types: BTreeMap<String, String>,
+    /// Names left out of the Project window and searches ("dist", "*.log").
+    pub ignored: Vec<String>,
+    /// Editor › File Encodings: the line separator of new files, "lf" or "crlf".
+    pub line_separator: String,
+    /// New UTF-8 files start with a byte-order mark.
+    pub bom: bool,
+    /// Editor › Live Templates: the user's own.
+    pub live_templates: Vec<crate::ext::LiveTemplate>,
+    /// The plugins' templates turned off, as "group/abbreviation".
+    pub templates_off: Vec<String>,
 }
 
 impl Default for Settings {
@@ -121,6 +149,21 @@ impl Default for Settings {
             disabled_plugins: Vec::new(),
             keymap: BTreeMap::new(),
             plugin: BTreeMap::new(),
+            pair_brackets: true,
+            pair_quotes: true,
+            surround_selection: true,
+            smart_home: true,
+            tab_expands: true,
+            hint_types: true,
+            hint_parameters: true,
+            hint_other: true,
+            indent: String::new(),
+            file_types: BTreeMap::new(),
+            ignored: Vec::new(),
+            line_separator: "lf".into(),
+            bom: false,
+            live_templates: Vec::new(),
+            templates_off: Vec::new(),
         }
     }
 }
@@ -140,6 +183,8 @@ pub struct Memory {
     /// The user's own commands in New Project, before and after the generator's, by
     /// what the project starts from (a generator's or template's id, or "empty").
     pub commands: BTreeMap<String, [Vec<String>; 2]>,
+    /// The groups and pages of Settings that are folded: "Editor", "Editor/Code Style".
+    pub settings_closed: Vec<String>,
     /// What this window did, newest first: the rest of the recent projects may come
     /// from other windows, and saving keeps them.
     #[serde(skip)]
@@ -269,6 +314,7 @@ impl Memory {
             projects,
             window: self.window.or(disk.window),
             maximized: self.maximized,
+            settings_closed: self.settings_closed.clone(),
             opened_here: Vec::new(),
             forgotten_here: Vec::new(),
             touched: Default::default(),

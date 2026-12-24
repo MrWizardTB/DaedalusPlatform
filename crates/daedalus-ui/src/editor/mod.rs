@@ -100,6 +100,12 @@ pub struct Editor {
     pub hints_for: Option<(u64, usize)>,
     /// The version of the text the hints in `hints` were given for.
     pub hints_of: u64,
+    /// The kinds of hints they were asked for (see `code::hint_mask`).
+    pub hints_mask: u8,
+    /// A live template being filled in: Tab goes to its next place.
+    pub stops: Option<Stops>,
+    /// The indentation `.editorconfig` or the file says; else Settings' Code Style.
+    pub indent_decided: Option<String>,
     pub colors: Vec<lsp::ColorAt>,
     pub colors_for: Option<u64>,
     /// Places that change together (a tag's name and its closing tag's), in letters,
@@ -241,7 +247,43 @@ pub fn move_line(line: &mut usize, from: usize, by: isize) {
     }
 }
 
+/// One level of indentation as `.editorconfig` says, or as the file already does it;
+/// `None` when neither says.
+fn decided_indent(text: &str, path: &Path) -> Option<String> {
+    if let Some(i) = daedalus_platform::editorconfig::style_of(path).indent() {
+        return Some(i);
+    }
+    let mut two = 0;
+    let mut four = 0;
+    for l in text.lines().take(400) {
+        if l.starts_with('\t') {
+            return Some("\t".into());
+        }
+        let n = l.len() - l.trim_start_matches(' ').len();
+        if n == 2 || n == 6 {
+            two += 1;
+        } else if n == 4 {
+            four += 1;
+        }
+    }
+    match (two, four) {
+        (0, 0) => None,
+        (0, _) => Some("    ".into()),
+        _ => Some("  ".into()),
+    }
+}
+
+/// The language's own indentation, for a file that does not say.
+fn language_indent(language: Option<&Arc<Language>>) -> String {
+    match language.map(|l| l.indent) {
+        Some(0) => "\t".into(),
+        Some(n) => " ".repeat(n),
+        None => "    ".into(),
+    }
+}
+
 /// Spaces or tabs, as the file already does it.
+#[cfg(test)]
 fn indent_of(text: &str, language: Option<&Arc<Language>>) -> String {
     let mut two = 0;
     let mut four = 0;
@@ -267,9 +309,57 @@ fn indent_of(text: &str, language: Option<&Arc<Language>>) -> String {
     }
 }
 
-fn rules(text: &str, language: Option<&Arc<Language>>) -> Rules {
+/// The places of a live template still to fill in, in letters.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stops {
+    /// Each place, with every range its name stands at, in order.
+    pub fields: Vec<Vec<Range<usize>>>,
+    /// The place being filled in.
+    pub at: usize,
+    /// Where the caret goes after the last place.
+    pub end: Option<usize>,
+}
+
+impl Stops {
+    /// The places after an edit made in every range of the one being filled in at
+    /// once (one caret in each), which changed the text by `delta` letters; `None` when
+    /// the edit was anywhere else.
+    fn follow(mut self, carets: &Carets, delta: isize) -> Option<Self> {
+        let now = self.fields.get(self.at)?.clone();
+        let n = now.len() as isize;
+        if carets.count() as isize != n || delta % n != 0 {
+            return None;
+        }
+        let d = delta / n;
+        let moved = |p: usize, k: usize| (p as isize + d * k as isize).max(0) as usize;
+        // How many ranges of the place being filled stand before a position.
+        let before = |p: usize| now.iter().filter(|r| r.start < p).count();
+        for (f, field) in self.fields.iter_mut().enumerate() {
+            for (j, r) in field.iter_mut().enumerate() {
+                *r = if f == self.at {
+                    moved(r.start, j)..moved(r.end, j + 1)
+                } else {
+                    let k = before(r.start);
+                    moved(r.start, k)..moved(r.end, k)
+                };
+                if r.end < r.start {
+                    return None;
+                }
+            }
+        }
+        self.end = self.end.map(|e| moved(e, before(e + 1)));
+        let inside = carets.iter().all(|c| {
+            self.fields[self.at]
+                .iter()
+                .any(|r| r.start <= c.head && c.head <= r.end)
+        });
+        inside.then_some(self)
+    }
+}
+
+fn rules(text: &str, path: &Path, language: Option<&Arc<Language>>) -> Rules {
     let mut r = Rules {
-        indent: indent_of(text, language),
+        indent: decided_indent(text, path).unwrap_or_else(|| language_indent(language)),
         ..Rules::default()
     };
     if let Some(l) = language {
@@ -290,7 +380,8 @@ impl Editor {
         let syntax = language.as_ref().and_then(|l| syntaxes.parse(l.id, &buffer));
         Self {
             path: path.to_path_buf(),
-            rules: rules(text, language.as_ref()),
+            rules: rules(text, path, language.as_ref()),
+            indent_decided: decided_indent(text, path),
             buffer,
             carets: Carets::default(),
             language,
@@ -313,6 +404,8 @@ impl Editor {
             hints: Vec::new(),
             hints_for: None,
             hints_of: 0,
+            hints_mask: 0b111,
+            stops: None,
             colors: Vec::new(),
             colors_for: None,
             linked: None,
@@ -345,7 +438,8 @@ impl Editor {
         self.path = path.to_path_buf();
         self.language = registry.language_of(path).cloned();
         let text = self.buffer.rope().to_string();
-        self.rules = rules(&text, self.language.as_ref());
+        self.rules = rules(&text, path, self.language.as_ref());
+        self.indent_decided = decided_indent(&text, path);
         self.syntax = self.language.as_ref().and_then(|l| syntaxes.parse(l.id, &self.buffer));
         self.head = None;
         self.blame = None;
@@ -376,6 +470,8 @@ impl Editor {
         let letters = self.buffer.rope().len_chars();
         f(&mut self.buffer, &mut self.carets, &self.rules);
         if self.buffer.version() != before {
+            let delta = self.buffer.rope().len_chars() as isize - letters as isize;
+            self.stops = self.stops.take().and_then(|s| s.follow(&self.carets, delta));
             self.linked = self.mirror(before, letters);
             self.follow(syntaxes);
         }
@@ -546,6 +642,129 @@ impl Editor {
                 }
             }
         }
+    }
+
+    /// Brackets, quotes and Home as the settings say, for every language.
+    pub fn follow_settings(&mut self, s: &daedalus_platform::settings::Settings) {
+        let base = self
+            .language
+            .as_ref()
+            .filter(|l| !l.pairs.is_empty())
+            .map_or_else(|| Rules::default().pairs, |l| l.pairs.to_vec());
+        self.rules.pairs = base
+            .into_iter()
+            .filter(|(open, close)| if open == close { s.pair_quotes } else { s.pair_brackets })
+            .collect();
+        self.rules.surround = s.surround_selection;
+        self.rules.indent = self.indent_decided.clone().unwrap_or_else(|| match s.indent.as_str() {
+            "tab" => "\t".into(),
+            n => n
+                .parse::<usize>()
+                .ok()
+                .filter(|n| (1..=16).contains(n))
+                .map_or_else(|| language_indent(self.language.as_ref()), |n| " ".repeat(n)),
+        });
+    }
+
+    /// After `.editorconfig` changed: the indentation as it says now.
+    pub fn read_style_again(&mut self) {
+        let text = self.buffer.rope().to_string();
+        self.indent_decided = decided_indent(&text, &self.path);
+        if let Some(i) = &self.indent_decided {
+            self.rules.indent.clone_from(i);
+        }
+    }
+
+    /// Tab after a live template's abbreviation: the template, with its first place
+    /// to fill in selected. The abbreviation is the word before the caret.
+    pub fn expand_template(&mut self, syntaxes: &Syntaxes, templates: &[daedalus_platform::ext::LiveTemplate]) -> bool {
+        let c = self.carets.primary();
+        if self.carets.count() > 1 || c.has_selection() {
+            return false;
+        }
+        let Some((abbr, start)) = self.word_before(c.head) else {
+            return false;
+        };
+        let language = self.language_at(c.head).map(|l| l.id);
+        let Some(t) = templates.iter().find(|t| t.abbr == abbr && t.works_in(language)) else {
+            return false;
+        };
+        let (line, _) = self.buffer.line_col(start);
+        let lead: String = self
+            .buffer
+            .line_text(line)
+            .chars()
+            .take_while(|c| c.is_whitespace())
+            .collect();
+        let shaped = daedalus_platform::ext::LiveTemplate {
+            text: t
+                .text
+                .replace('\t', &self.rules.indent)
+                .replace('\n', &format!("\n{lead}")),
+            ..t.clone()
+        };
+        let (text, places, end) = shaped.expand();
+        let len = text.chars().count();
+        let shift = |r: &Range<usize>| r.start + start..r.end + start;
+        let fields: Vec<Vec<Range<usize>>> = places.iter().map(|f| f.iter().map(shift).collect()).collect();
+        let end = end.map(|e| e + start);
+        let head = c.head;
+        self.edit(syntaxes, |b, c, _| {
+            b.apply(vec![Edit::new(start..head, text)], c, EditKind::Other);
+            *c = Carets::one(Caret::at(end.unwrap_or(start + len)));
+        });
+        if !fields.is_empty() {
+            self.stops = Some(Stops { fields, at: 0, end });
+            self.select_stop();
+        }
+        true
+    }
+
+    /// The abbreviation before a position: letters, digits and `_`, after the start
+    /// of the line, a blank or a sign that cannot end a name.
+    fn word_before(&self, head: usize) -> Option<(String, usize)> {
+        let (line, col) = self.buffer.line_col(head);
+        let before: Vec<char> = self.buffer.line_text(line).chars().take(col).collect();
+        let n = before
+            .iter()
+            .rev()
+            .take_while(|c| c.is_alphanumeric() || **c == '_')
+            .count();
+        if n == 0 {
+            return None;
+        }
+        let prev = before.len().checked_sub(n + 1).map(|i| before[i]);
+        if prev.is_some_and(|p| p == '.' || p == '$' || p == '#' || p == '-' || p == '@') {
+            return None;
+        }
+        Some((before[before.len() - n..].iter().collect(), head - n))
+    }
+
+    fn select_stop(&mut self) {
+        let Some(s) = &self.stops else { return };
+        let Some(field) = s.fields.get(s.at) else { return };
+        self.carets = Carets::many(field.iter().map(|r| Caret::select(r.start, r.end)).collect());
+        self.show_caret();
+    }
+
+    /// Tab or Shift+Tab while a template is filled in: its next or previous place;
+    /// after the last, the caret goes to its end. `false` when none is filled in.
+    pub fn next_stop(&mut self, back: bool) -> bool {
+        let Some(s) = self.stops.as_mut() else { return false };
+        if back {
+            s.at = s.at.saturating_sub(1);
+        } else if s.at + 1 < s.fields.len() {
+            s.at += 1;
+        } else {
+            let last = s.fields.last().and_then(|f| f.last()).map_or(0, |r| r.end);
+            let to = s.end.unwrap_or(last);
+            self.stops = None;
+            self.carets = Carets::one(Caret::at(to.min(self.buffer.rope().len_chars())));
+            self.show_caret();
+            return true;
+        }
+        self.select_stop();
+        true
     }
 
     /// Tab: an abbreviation if there is one before the caret.

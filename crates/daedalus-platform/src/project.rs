@@ -119,13 +119,36 @@ pub fn initials(name: &str) -> String {
     out.to_uppercase()
 }
 
+/// Names the user leaves out of the project (Settings › File Types).
+static IGNORED: std::sync::RwLock<Vec<String>> = std::sync::RwLock::new(Vec::new());
+
+/// The names, or `*` patterns, that [`list`] leaves out besides `.git`.
+pub fn set_ignored(names: &[String]) {
+    if let Ok(mut i) = IGNORED.write() {
+        *i = names.to_vec();
+    }
+}
+
+/// What [`set_ignored`] was given last.
+pub fn list_ignored() -> Vec<String> {
+    IGNORED.read().map(|i| i.clone()).unwrap_or_default()
+}
+
+fn ignored(name: &str) -> bool {
+    matches!(name, ".git" | ".DS_Store")
+        || IGNORED.read().is_ok_and(|i| {
+            i.iter()
+                .any(|p| p == name || (p.contains('*') && crate::ext::fits(p, name)))
+        })
+}
+
 /// Folders first, then by name as a person counts ("2" before "10").
 pub fn list(dir: &Path) -> Vec<Entry> {
     let mut out: Vec<Entry> = fs::read_dir(dir)
         .into_iter()
         .flatten()
         .flatten()
-        .filter(|e| !matches!(e.file_name().to_str(), Some(".git" | ".DS_Store")))
+        .filter(|e| !e.file_name().to_str().is_some_and(ignored))
         .map(|e| {
             let path = e.path();
             Entry {

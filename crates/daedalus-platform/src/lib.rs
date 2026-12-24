@@ -4,6 +4,7 @@
 //! from a plugin through [`ext`]; `tests/architecture.rs` checks it.
 
 pub mod clone;
+pub mod editorconfig;
 pub mod env;
 pub mod ext;
 pub mod git;

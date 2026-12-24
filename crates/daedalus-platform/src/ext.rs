@@ -599,6 +599,25 @@ fn year_of_day(days: i64) -> i32 {
 }
 
 #[cfg(test)]
+mod template_tests {
+    use super::*;
+
+    #[test]
+    fn places_are_found_and_the_rest_is_kept() {
+        let t = LiveTemplate {
+            text: "for (let $I:i$ = 0; $I$ < $LIST$.length; $I$ += 1) {\n\t$END$\n} // ${x} $5 a || b".into(),
+            ..LiveTemplate::default()
+        };
+        let (text, places, end) = t.expand();
+        assert_eq!(text, "for (let i = 0; i < .length; i += 1) {\n\t\n} // ${x} $5 a || b");
+        assert_eq!(places.len(), 2);
+        assert_eq!(places[0], vec![9..10, 16..17, 29..30]);
+        assert_eq!(places[1], vec![20..20]);
+        assert_eq!(end, Some(text.find("\n\t").unwrap() + 2));
+    }
+}
+
+#[cfg(test)]
 mod info_tests {
     use super::*;
 
@@ -646,6 +665,122 @@ pub struct Starter {
     pub open: &'static str,
 }
 
+/// Short text that Tab makes into code: `log` becomes `console.log($END$);`. In the
+/// text, `$NAME$` is a place to fill in (the same name is filled in everywhere at
+/// once), `$NAME:text$` one that shows `text` until it is filled in, and `$END$` is
+/// where the caret goes last.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LiveTemplate {
+    /// What it is listed under: "JavaScript", "React", "My templates".
+    pub group: String,
+    pub abbr: String,
+    pub description: String,
+    pub text: String,
+    /// The languages (ids) it works in; empty is all of them.
+    pub languages: Vec<String>,
+}
+
+impl LiveTemplate {
+    /// The key it is turned off by.
+    pub fn key(&self) -> String {
+        format!("{}/{}", self.group, self.abbr)
+    }
+
+    pub fn works_in(&self, language: Option<&str>) -> bool {
+        self.languages.is_empty() || language.is_some_and(|l| self.languages.iter().any(|x| x == l))
+    }
+
+    /// The text with its places taken out: the text, the places by name in the order
+    /// they come first (each with every range it stands at, in letters), and where
+    /// `$END$` was.
+    pub fn expand(&self) -> (String, Vec<Vec<std::ops::Range<usize>>>, Option<usize>) {
+        let mut out = String::new();
+        let mut names: Vec<String> = Vec::new();
+        let mut places: Vec<Vec<std::ops::Range<usize>>> = Vec::new();
+        let mut end = None;
+        let mut letters = 0;
+        let mut rest = self.text.as_str();
+        while let Some(i) = rest.find('$') {
+            let (head, tail) = rest.split_at(i);
+            out.push_str(head);
+            letters += head.chars().count();
+            let after = &tail[1..];
+            // A place is $WORD$ or $WORD:text$; "${x}" and a lone "$" stay as they are.
+            let place = after.find('$').filter(|&n| {
+                let (word, _) = after[..n].split_once(':').unwrap_or((&after[..n], ""));
+                !word.is_empty() && word.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            });
+            let Some(n) = place else {
+                out.push('$');
+                letters += 1;
+                rest = after;
+                continue;
+            };
+            let (name, shown) = after[..n].split_once(':').unwrap_or((&after[..n], ""));
+            rest = &after[n + 1..];
+            if name == "END" {
+                end = Some(letters);
+                continue;
+            }
+            // Filled in once: every other place of the name shows the same.
+            let shown = match names.iter().position(|x| x == name) {
+                Some(k) => {
+                    let r = &places[k][0];
+                    out.chars().skip(r.start).take(r.len()).collect::<String>()
+                }
+                None => shown.to_string(),
+            };
+            let at = letters..letters + shown.chars().count();
+            match names.iter().position(|x| x == name) {
+                Some(k) => places[k].push(at),
+                None => {
+                    names.push(name.to_string());
+                    places.push(vec![at]);
+                }
+            }
+            letters += shown.chars().count();
+            out.push_str(&shown);
+        }
+        out.push_str(rest);
+        (out, places, end)
+    }
+}
+
+/// A choice a generator offers in New Project, made into its command-line flags.
+#[derive(Clone, Copy, Debug)]
+pub struct GeneratorOption {
+    pub id: &'static str,
+    pub label: &'static str,
+    /// The values to choose from, (value, shown); empty for a check box, whose
+    /// values are "true" and "false".
+    pub values: &'static [(&'static str, &'static str)],
+    pub default: &'static str,
+}
+
+/// The arguments of a generator for a package manager, a project name and the
+/// choices made by option id; `None` when that manager cannot run it.
+pub type GeneratorCommand =
+    fn(manager: &str, name: &str, chosen: &std::collections::BTreeMap<String, String>) -> Option<Vec<String>>;
+
+/// What New Project knows of a generator besides its command: its section of the
+/// list, its choices and versions. Kept apart from [`Generator`], so editions that
+/// have none need not say so.
+pub struct GeneratorMore {
+    /// The [`Generator`] it is about.
+    pub id: &'static str,
+    /// Its section of the list: "Frameworks", "Back end", "Apps", "Libraries".
+    pub section: &'static str,
+    pub options: Vec<GeneratorOption>,
+    /// The versions that may be chosen besides the newest ("latest" first).
+    pub versions: &'static [&'static str],
+    /// The arguments for a package manager, with the choices by option id (and
+    /// "version"); `None` if that manager cannot run it.
+    pub command: GeneratorCommand,
+    /// The files and folders it makes, roughly, for the picture of the new folder.
+    pub makes: &'static [&'static str],
+}
+
 /// A program that installs packages and runs generators: npm, pnpm, yarn…
 #[derive(Clone, Copy)]
 pub struct PackageManager {
@@ -666,7 +801,14 @@ pub struct Registry {
     pub run_types: Vec<Arc<dyn RunType>>,
     pub templates: Vec<Template>,
     pub generators: Vec<Generator>,
+    /// More about generators, by their id: options, versions, sections of the list.
+    pub generator_more: Vec<GeneratorMore>,
     pub package_managers: Vec<PackageManager>,
+    /// The plugins' live templates.
+    pub live_templates: Vec<LiveTemplate>,
+    /// The user's own file types (Settings › File Types): a name or `*` pattern and the
+    /// language id it opens as. They come before the plugins'.
+    pub user_types: std::sync::RwLock<Vec<(String, String)>>,
     /// Folders that are built or downloaded, never written by hand.
     pub generated_dirs: Vec<&'static str>,
     /// Folders inside what was installed with the IDE whose programs come after the
@@ -695,6 +837,9 @@ impl Registry {
     pub fn language_of(&self, path: &Path) -> Option<&Arc<Language>> {
         let name = path.file_name()?.to_str()?;
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or_default();
+        if let Some(l) = self.user_language(name) {
+            return Some(l);
+        }
         let named = self.languages.iter().find(|l| l.file_names.contains(&name));
         named.or_else(|| {
             self.languages
@@ -703,8 +848,23 @@ impl Registry {
         })
     }
 
+    /// The language the user said a file name opens as.
+    fn user_language(&self, name: &str) -> Option<&Arc<Language>> {
+        let types = self.user_types.read().ok()?;
+        let id = types
+            .iter()
+            .find(|(p, _)| p == name || (p.contains('*') && fits(p, name)))?
+            .1
+            .clone();
+        drop(types);
+        self.languages.iter().find(|l| l.id == id)
+    }
+
     pub fn icon_of(&self, path: &Path) -> Option<FileIcon> {
         let name = path.file_name()?.to_str()?;
+        if let Some(i) = self.user_language(name).and_then(|l| l.icon) {
+            return Some(i);
+        }
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or_default();
         let by_name = self.file_types.iter().find(|t| t.file_names.contains(&name));
         let by_pattern = || {

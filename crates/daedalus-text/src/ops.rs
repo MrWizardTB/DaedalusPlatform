@@ -15,6 +15,8 @@ pub struct Rules {
     pub pairs: Vec<(char, char)>,
     /// Does a new line after this text go one level deeper? Brackets always do.
     pub opens: Option<fn(line: &str) -> bool>,
+    /// A bracket or quote typed over a selection goes around it.
+    pub surround: bool,
 }
 
 impl Default for Rules {
@@ -25,6 +27,7 @@ impl Default for Rules {
             block_comment: None,
             opens: None,
             pairs: vec![('(', ')'), ('[', ']'), ('{', '}'), ('"', '"'), ('\'', '\'')],
+            surround: true,
         }
     }
 }
@@ -38,6 +41,8 @@ pub enum Motion {
     Up(usize),
     Down(usize),
     LineStart,
+    /// The very start of the line, whatever is there.
+    LineFirst,
     LineEnd,
     DocStart,
     DocEnd,
@@ -161,6 +166,7 @@ pub fn move_carets(b: &Buffer, carets: &mut Carets, m: Motion, extend: bool) {
                 let (first, text) = (b.pos(line, 0), line_indent(b, line));
                 if c.head == text { first } else { text }
             }
+            Motion::LineFirst => b.pos(line, 0),
             Motion::LineEnd => b.pos(line, usize::MAX),
             Motion::DocStart => 0,
             Motion::DocEnd => last,
@@ -182,7 +188,7 @@ pub fn type_text(b: &mut Buffer, carets: &mut Carets, text: &str, rules: &Rules)
     };
     let pair = rules.pairs.iter().copied().find(|p| p.0 == ch);
     if let Some((open, close)) = pair {
-        if carets.iter().all(Caret::has_selection) {
+        if rules.surround && carets.iter().all(Caret::has_selection) {
             let old: Vec<Caret> = carets.iter().copied().collect();
             let edits = old
                 .iter()

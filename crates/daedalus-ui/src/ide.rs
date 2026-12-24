@@ -205,6 +205,8 @@ pub struct Ide {
     pub debug: Debug,
     pub notes: Vec<Note>,
     pub dialogs: Vec<Box<dyn Dialog>>,
+    /// Files Settings writes on OK or Apply, as they will be (see `settings_pages`).
+    pub settings_files: std::collections::BTreeMap<PathBuf, String>,
     pub found: Found,
     pub bookmarks: Vec<(PathBuf, usize)>,
     /// Goes up when files came or went, so the tree reads them again.
@@ -362,6 +364,7 @@ impl Ide {
             debug: Debug::default(),
             notes: Vec::new(),
             dialogs: Vec::new(),
+            settings_files: std::collections::BTreeMap::new(),
             found: Found::default(),
             bookmarks: Vec::new(),
             tree_version: 0,
@@ -403,6 +406,7 @@ impl Ide {
     /// Puts the chosen theme, colours and size in use. Mistakes in a theme are told
     /// once, and what cannot be used is left as the built-in Dark.
     pub fn apply_look(&mut self) {
+        self.follow_file_settings();
         let s = &self.settings;
         let system_dark = self.ctx.system_theme() != Some(egui::Theme::Light);
         let (t, problems) = self
@@ -514,6 +518,56 @@ impl Ide {
                 ide.apply_fonts();
             },
         );
+    }
+
+    /// Every open file, after its project's `.editorconfig` changed.
+    pub fn read_styles_again(&mut self) {
+        for t in &mut self.tabs {
+            if let Content::Editor(e) = &mut t.content {
+                e.read_style_again();
+            }
+        }
+    }
+
+    /// File types and left-out names as Settings says: open files whose language
+    /// changes are opened again as the new one.
+    pub fn follow_file_settings(&mut self) {
+        let types: Vec<(String, String)> = self.settings.file_types.clone().into_iter().collect();
+        let same = self.registry.user_types.read().is_ok_and(|t| *t == types);
+        let ignored_before = daedalus_platform::project::list_ignored();
+        daedalus_platform::project::set_ignored(&self.settings.ignored);
+        if !same {
+            if let Ok(mut t) = self.registry.user_types.write() {
+                *t = types;
+            }
+            for t in &mut self.tabs {
+                let Some(path) = t.path.clone() else { continue };
+                if let Content::Editor(e) = &mut t.content {
+                    let now = self.registry.language_of(&path).map(|l| l.id);
+                    if e.language.as_ref().map(|l| l.id) != now {
+                        self.code.closed(&path);
+                        e.renamed(&path, &self.registry, &self.syntaxes);
+                    }
+                }
+            }
+        }
+        if !same || ignored_before != self.settings.ignored {
+            self.files_changed();
+        }
+    }
+
+    /// The live templates Tab makes: the user's own first, then the plugins' that are on.
+    pub fn live_templates(&self) -> Vec<daedalus_platform::ext::LiveTemplate> {
+        let s = &self.settings;
+        let mut all = s.live_templates.clone();
+        all.extend(
+            self.registry
+                .live_templates
+                .iter()
+                .filter(|t| !s.templates_off.contains(&t.key()))
+                .cloned(),
+        );
+        all
     }
 
     pub fn save_settings(&mut self) {
@@ -1303,7 +1357,7 @@ impl Ide {
         // A second view's text is in the tab of its file.
         let i = self.text_of(i);
         let s = &self.settings;
-        let (trim, newline) = (s.trim_on_save, s.final_newline);
+        let (mut trim, mut newline) = (s.trim_on_save, s.final_newline);
         let Some(Tab {
             content: Content::Editor(e),
             ..
@@ -1314,6 +1368,10 @@ impl Ide {
         if !e.buffer.is_dirty() {
             return true;
         }
+        // The project's .editorconfig says it for its files.
+        let style = daedalus_platform::editorconfig::style_of(&e.path);
+        trim = style.flag("trim_trailing_whitespace").unwrap_or(trim);
+        newline = style.flag("insert_final_newline").unwrap_or(newline);
         e.tidy_for_save(trim, newline, &self.syntaxes);
         let path = e.path.clone();
         // What was there before the first change is a version too.
