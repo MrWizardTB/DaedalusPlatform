@@ -24,6 +24,7 @@ mod installed_plugin;
 pub mod keys;
 pub mod looks;
 pub mod markdown;
+mod new_project;
 mod picture;
 pub mod plugins;
 pub mod run;
