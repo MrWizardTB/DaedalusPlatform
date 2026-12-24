@@ -206,9 +206,124 @@ pub struct RunConfig {
     pub dir: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub env: Vec<(String, String)>,
+    /// A file of `NAME=value` lines, relative to the project, read before each start;
+    /// `env` wins over it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub env_file: String,
+    /// The values of the fields its [`RunType`] adds ([`RunType::fields`]), by key.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub options: std::collections::BTreeMap<String, String>,
+    /// May run more than once at the same time; otherwise starting it again stops the
+    /// one that runs first.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub parallel: bool,
+    /// Configurations, by name, that run first and have to succeed ("Before launch").
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub before: Vec<String>,
     /// Found in the project and not saved by anyone.
     #[serde(skip)]
     pub found: bool,
+    /// Made to run one file or one test, and kept only until the IDE closes or the
+    /// user saves it.
+    #[serde(skip)]
+    pub temporary: bool,
+}
+
+impl RunConfig {
+    pub fn option(&self, key: &str) -> &str {
+        self.options.get(key).map_or("", String::as_str)
+    }
+
+    /// Whether both start the same thing, whatever their names.
+    pub fn same_as(&self, other: &RunConfig) -> bool {
+        self.kind == other.kind && self.target == other.target && self.dir == other.dir
+    }
+
+    /// What is wrong with it before it is run, or saved, in the user's words.
+    pub fn problem(&self, all: &[RunConfig]) -> Option<String> {
+        let name = self.name.trim();
+        if name.is_empty() {
+            return Some("Give it a name.".into());
+        }
+        if all.iter().filter(|c| c.name.trim() == name).count() > 1 {
+            return Some(format!("Another configuration is called \"{name}\"."));
+        }
+        if self.before.iter().any(|b| b == &self.name) {
+            return Some("It cannot run itself before it starts.".into());
+        }
+        None
+    }
+
+    /// The variables of `env_file` and `env`, the latter winning.
+    pub fn variables(&self, root: &Path) -> Result<Vec<(String, String)>, String> {
+        let mut out = Vec::new();
+        if !self.env_file.trim().is_empty() {
+            let path = root.join(self.env_file.trim());
+            let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", self.env_file.trim()))?;
+            out = env_file(&text);
+        }
+        for (k, v) in &self.env {
+            out.retain(|(o, _)| o != k);
+            out.push((k.clone(), v.clone()));
+        }
+        Ok(out)
+    }
+}
+
+/// The variables of a `.env` file: `NAME=value` lines, `export` allowed, `#` starts
+/// a comment line, and quotes around a value are taken off.
+pub fn env_file(text: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        let line = line.strip_prefix("export ").unwrap_or(line).trim_start();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((k, v)) = line.split_once('=') else { continue };
+        let k = k.trim();
+        if k.is_empty() || k.contains(char::is_whitespace) {
+            continue;
+        }
+        let v = v.trim();
+        let v = if v.len() >= 2 && (v.starts_with('"') && v.ends_with('"') || v.starts_with('\'') && v.ends_with('\''))
+        {
+            let inner = &v[1..v.len() - 1];
+            if v.starts_with('"') {
+                inner.replace("\\n", "\n").replace("\\\"", "\"")
+            } else {
+                inner.to_string()
+            }
+        } else {
+            // An unquoted value ends at " #".
+            v.split(" #").next().unwrap_or_default().trim_end().to_string()
+        };
+        out.retain(|(o, _)| o != k);
+        out.push((k.to_string(), v));
+    }
+    out
+}
+
+/// A field a kind of configuration adds to the dialog, its value kept in
+/// [`RunConfig::options`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunField {
+    pub key: &'static str,
+    pub label: &'static str,
+    /// Grey text in the empty field: what is used when it is left empty.
+    pub hint: String,
+    pub kind: FieldKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FieldKind {
+    Text,
+    /// One of these, or what the user types.
+    Choice(Vec<String>),
+    /// A file of the computer, with a button to pick it.
+    File,
+    /// On or off: "true" or empty.
+    Check,
 }
 
 /// A kind of run configuration.
@@ -219,6 +334,19 @@ pub trait RunType: Send + Sync {
     fn icon(&self) -> &'static str;
     /// What `target` means, as the label of its field.
     fn target_label(&self) -> &'static str;
+    /// What `target` can be in this project, offered in its field (the scripts of a
+    /// manifest); the user may still type another.
+    fn targets(&self, _project: &Project) -> Vec<String> {
+        Vec::new()
+    }
+    /// Whether `target` is a file of the project, picked with a button.
+    fn target_is_file(&self) -> bool {
+        false
+    }
+    /// The fields it adds to the dialog, below the target.
+    fn fields(&self, _project: &Project) -> Vec<RunField> {
+        Vec::new()
+    }
     /// Configurations that are plain to see in the project. Reads files only.
     fn detect(&self, _project: &Project) -> Vec<RunConfig> {
         Vec::new()
@@ -622,5 +750,67 @@ mod tests {
         assert!(fits("*lock*", "pnpm-lock.yaml"));
         assert!(fits("LICENSE", "LICENSE"));
         assert!(!fits("LICENSE", "LICENSES"));
+    }
+}
+
+#[cfg(test)]
+mod run_tests {
+    use super::*;
+
+    #[test]
+    fn env_files_read_as_dotenv_does() {
+        let text = "# a comment\nexport PORT=3000\nNAME=\"a b\"\nRAW='x\\ny'\nTAIL=v # note\nBAD LINE\n=x\nPORT=4000\n";
+        assert_eq!(
+            env_file(text),
+            vec![
+                ("NAME".to_string(), "a b".to_string()),
+                ("RAW".to_string(), "x\\ny".to_string()),
+                ("TAIL".to_string(), "v".to_string()),
+                ("PORT".to_string(), "4000".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_configuration_needs_its_own_name() {
+        let a = RunConfig {
+            name: "dev".into(),
+            ..RunConfig::default()
+        };
+        let b = RunConfig {
+            name: "dev ".into(),
+            ..RunConfig::default()
+        };
+        let empty = RunConfig::default();
+        assert!(a.problem(std::slice::from_ref(&a)).is_none());
+        assert!(a.problem(&[a.clone(), b.clone()]).is_some());
+        assert!(empty.problem(&[]).is_some());
+        let own = RunConfig {
+            before: vec!["dev".into()],
+            ..a.clone()
+        };
+        assert!(own.problem(std::slice::from_ref(&own)).is_some());
+    }
+
+    #[test]
+    fn the_variables_of_the_list_win_over_the_file() {
+        let d = std::env::temp_dir().join(format!("daedalus-env-{}", std::process::id()));
+        std::fs::create_dir_all(&d).expect("dir");
+        std::fs::write(d.join(".env"), "A=1\nB=2\n").expect("w");
+        let c = RunConfig {
+            env_file: ".env".into(),
+            env: vec![("B".into(), "3".into())],
+            ..RunConfig::default()
+        };
+        assert_eq!(
+            c.variables(&d).expect("read"),
+            vec![("A".to_string(), "1".to_string()), ("B".to_string(), "3".to_string())]
+        );
+        let missing = RunConfig {
+            env_file: "nope.env".into(),
+            ..RunConfig::default()
+        };
+        assert!(missing.variables(&d).is_err());
+        std::fs::remove_dir_all(d).ok();
     }
 }

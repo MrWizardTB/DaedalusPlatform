@@ -4,6 +4,7 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use daedalus_platform::ext::RunConfig;
 use daedalus_platform::project;
 use daedalus_platform::text::search::fuzzy;
 use egui::emath::GuiRounding as _;
@@ -301,8 +302,23 @@ fn toolbar(ui: &mut Ui, ide: &mut Ide, bar: Rect) {
                     action_item(ui, ide, id);
                 }
             });
-            let current = ide.runs.current().cloned();
+            // Always in their places, so that nothing moves when a run starts or ends:
+            // Stop is there, greyed, when nothing runs.
+            let current = run::chosen(ide);
+            let file = ide.runs.selected == run::CURRENT_FILE;
             let running = current.as_ref().is_some_and(|c| ide.runs.is_running(&c.name));
+            let any = ide.runs.any();
+            ui.add_enabled_ui(any, |ui| {
+                let c = if any { p.red } else { p.faint };
+                if widgets::icon_button_sized(ui, "stop-square", &tip(ide, "Stop", "stop"), false, 30.0, Some(c))
+                    .clicked()
+                {
+                    match current.as_ref().filter(|_| running) {
+                        Some(c) => ide.runs.stop(&c.name.clone()),
+                        None => ide.run_action("stop"),
+                    }
+                }
+            });
             if ide.registry.run_types.iter().any(|t| t.debugs()) {
                 let on = current.as_ref().is_some_and(|c| run::can_debug(ide, c));
                 ui.add_enabled_ui(on, |ui| {
@@ -313,15 +329,8 @@ fn toolbar(ui: &mut Ui, ide: &mut Ide, bar: Rect) {
                     }
                 });
             }
-            if running
-                && widgets::icon_button_sized(ui, "stop-square", &tip(ide, "Stop", "stop"), false, 30.0, Some(p.red))
-                    .clicked()
-                && let Some(c) = &current
-            {
-                ide.runs.stop(&c.name);
-            }
             let icon = if running { "rerun" } else { "play" };
-            let name = if running { "Run Again" } else { "Run" };
+            let name = if running { "Rerun" } else { "Run" };
             ui.add_enabled_ui(current.is_some(), |ui| {
                 if widgets::icon_button_sized(ui, icon, &tip(ide, name, "run"), false, 30.0, Some(p.green)).clicked() {
                     ide.run_action("run");
@@ -331,10 +340,14 @@ fn toolbar(ui: &mut Ui, ide: &mut Ide, bar: Rect) {
                 .as_ref()
                 .and_then(|c| ide.registry.run_type(&c.kind))
                 .map_or("package", |t| t.icon());
-            let label = current
-                .as_ref()
-                .map_or("Add Configuration…", |c| c.name.as_str())
-                .to_string();
+            let label = if file {
+                "Current File".to_string()
+            } else {
+                current
+                    .as_ref()
+                    .map_or("Add Configuration…", |c| c.name.as_str())
+                    .to_string()
+            };
             let r = drop_button(
                 ui,
                 |q, r| icons::color(q, kind, r.center(), 16.0, p.dim),
@@ -711,15 +724,49 @@ fn delete_branch(ide: &mut Ide, name: &str, remote: bool, server: &str, short: &
 
 fn runs_menu(ui: &mut Ui, ide: &mut Ide) {
     ui.spacing_mut().item_spacing.y = 0.0;
+    let file = run::current_file(ide);
+    if file.is_some() || ide.runs.selected == run::CURRENT_FILE {
+        let icon = file
+            .as_ref()
+            .and_then(|c| ide.registry.run_type(&c.kind))
+            .map_or("file", |t| t.icon());
+        if run_row(
+            ui,
+            ide,
+            icon,
+            "Current File",
+            file.as_ref(),
+            false,
+            ide.runs.selected == run::CURRENT_FILE,
+        ) {
+            ide.runs.selected = run::CURRENT_FILE.into();
+            ide.remember();
+            ui.close();
+        }
+        widgets::menu_line(ui);
+    }
     let configs = ide.runs.configs.clone();
     egui::ScrollArea::vertical()
         .max_height(420.0)
-        .min_scrolled_height(420.0)
+        .min_scrolled_height(0.0)
         .show(ui, |ui| {
+            let mut line = false;
             for c in &configs {
+                // Temporary ones after a line, as in the list of the dialog.
+                if c.temporary && !line {
+                    widgets::menu_line(ui);
+                    line = true;
+                }
                 let icon = ide.registry.run_type(&c.kind).map_or("", |t| t.icon());
-                let state = if ide.runs.is_running(&c.name) { "running" } else { "" };
-                if widgets::menu_item(ui, icon, &c.name, state, true).clicked() {
+                if run_row(
+                    ui,
+                    ide,
+                    icon,
+                    &c.name,
+                    Some(c),
+                    c.temporary,
+                    c.name == ide.runs.selected,
+                ) {
                     ide.runs.selected.clone_from(&c.name);
                     ide.remember();
                     ui.close();
@@ -730,7 +777,93 @@ fn runs_menu(ui: &mut Ui, ide: &mut Ide) {
         label(ui, "Nothing to run was found yet");
     }
     widgets::menu_line(ui);
+    if ide.runs.current().is_some_and(|c| c.temporary) {
+        action_item(ui, ide, "save-run");
+    }
     action_item(ui, ide, "edit-runs");
+}
+
+/// A row of the configurations' menu: chosen when clicked, with Run, Debug and Stop
+/// at its right. Whether it was chosen.
+fn run_row(
+    ui: &mut Ui,
+    ide: &mut Ide,
+    icon: &str,
+    name: &str,
+    c: Option<&RunConfig>,
+    faint: bool,
+    chosen: bool,
+) -> bool {
+    let p = theme::p();
+    let width = ui.available_width().clamp(300.0, 360.0);
+    let (rect, r) = ui.allocate_exact_size(vec2(width, 28.0), Sense::click());
+    let hot = r.hovered() || ui.rect_contains_pointer(rect);
+    if hot {
+        ui.painter().rect_filled(rect, 5.0, p.selected);
+    } else if chosen {
+        ui.painter().rect_filled(rect, 5.0, p.hover);
+    }
+    if !icon.is_empty() {
+        icons::color(
+            ui.painter(),
+            icon,
+            pos2(rect.left() + 15.0, rect.center().y),
+            16.0,
+            p.dim,
+        );
+    }
+    let running = c.is_some_and(|c| ide.runs.is_running(&c.name));
+    if running {
+        // A green dot on its icon, as on the tab of a run.
+        ui.painter()
+            .circle_filled(pos2(rect.left() + 21.0, rect.center().y + 5.0), 3.0, p.green);
+    }
+    widgets::text(
+        ui.painter(),
+        pos2(rect.left() + 30.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        name,
+        theme::ui(13.0),
+        if faint { p.dim } else { p.text },
+        width - 120.0,
+    );
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, name));
+    if let Some(c) = c.filter(|_| hot) {
+        let c = c.clone();
+        let buttons = Rect::from_min_max(pos2(rect.right() - 92.0, rect.top() + 1.0), rect.max - vec2(4.0, 1.0));
+        widgets::area(ui, ("run row", name), buttons, |ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                if running && widgets::icon_button_sized(ui, "stop-square", "Stop", false, 24.0, Some(p.red)).clicked()
+                {
+                    ide.runs.stop(&c.name);
+                    ui.close();
+                }
+                if run::can_debug(ide, &c)
+                    && widgets::icon_button_sized(ui, "bug", "Debug", false, 24.0, Some(p.green)).clicked()
+                {
+                    start_from_menu(ide, c.clone(), true);
+                    ui.close();
+                }
+                let (icon, tip) = if running { ("rerun", "Rerun") } else { ("play", "Run") };
+                if widgets::icon_button_sized(ui, icon, tip, false, 24.0, Some(p.green)).clicked() {
+                    start_from_menu(ide, c.clone(), false);
+                    ui.close();
+                }
+            });
+        });
+    }
+    r.clicked()
+}
+
+fn start_from_menu(ide: &mut Ide, c: RunConfig, debug: bool) {
+    if c.temporary || !ide.runs.configs.iter().any(|o| o.name == c.name) {
+        run::start_temporary(ide, c, debug);
+    } else {
+        ide.runs.selected.clone_from(&c.name);
+        ide.remember();
+        run::start(ide, c, debug);
+    }
 }
 
 // ---- stripes and tool windows -----------------------------------------------

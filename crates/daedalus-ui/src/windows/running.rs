@@ -101,7 +101,7 @@ fn output(ui: &mut Ui, ide: &mut Ide, debug: bool) {
         body.min.x = side.right();
         area(ui, "side", side.shrink2(vec2(6.0, 6.0)), |ui| {
             ui.spacing_mut().item_spacing.y = 4.0;
-            let config = ide.runs.list[at].config.clone();
+            let id = ide.runs.list[at].console.id;
             let running = ide.runs.list[at].console.running();
             if icon_button_sized(
                 ui,
@@ -113,7 +113,7 @@ fn output(ui: &mut Ui, ide: &mut Ide, debug: bool) {
             )
             .clicked()
             {
-                run::start(ide, config.clone(), false);
+                run::rerun(ide, id);
             }
             ui.add_enabled_ui(running, |ui| {
                 let c = if running { p.red } else { p.faint };
@@ -127,7 +127,7 @@ fn output(ui: &mut Ui, ide: &mut Ide, debug: bool) {
                 )
                 .clicked()
                 {
-                    ide.runs.stop(&config.name);
+                    ide.runs.stop_run(id);
                 }
             });
         });
@@ -294,16 +294,8 @@ impl ToolWindow for Debug {
         if let Some(c) = send {
             ide.debug.send(c);
         }
-        let name = ide
-            .runs
-            .list
-            .iter()
-            .find(|r| r.console.id == s.console)
-            .map(|r| r.config.name.clone());
-        if icon_button_sized(ui, "stop-square", "Stop", false, 26.0, Some(theme::p().red)).clicked()
-            && let Some(n) = name
-        {
-            ide.runs.stop(&n);
+        if icon_button_sized(ui, "stop-square", "Stop", false, 26.0, Some(theme::p().red)).clicked() {
+            ide.runs.stop_run(s.console);
         }
     }
 

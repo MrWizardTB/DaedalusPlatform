@@ -790,7 +790,7 @@ impl Ide {
             |ide, (p, files, runs)| {
                 if ide.project.as_ref() == Some(&p) {
                     ide.files = Arc::new(files);
-                    ide.runs.set_configs(runs);
+                    ide.set_runs(runs);
                 }
             },
         );
@@ -1357,10 +1357,27 @@ impl Ide {
             move || (p.runs(&registry), p),
             |ide, (runs, p)| {
                 if ide.project.as_ref() == Some(&p) {
-                    ide.runs.set_configs(runs);
+                    ide.set_runs(runs);
                 }
             },
         );
+    }
+
+    /// The configurations read from the project, and why its file of them could not
+    /// be read, said once.
+    pub fn set_runs(&mut self, (configs, problem): (Vec<daedalus_platform::ext::RunConfig>, Option<String>)) {
+        if problem.is_some() && problem != self.runs.problem {
+            self.note(
+                Tone::Error,
+                "The run configurations could not be read",
+                &format!(
+                    "{}. Until it is corrected, they are not saved.",
+                    problem.as_deref().unwrap_or_default()
+                ),
+            );
+        }
+        self.runs.problem = problem;
+        self.runs.set_configs(configs);
     }
 
     pub fn save_all(&mut self) {

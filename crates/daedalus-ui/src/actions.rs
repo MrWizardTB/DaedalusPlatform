@@ -7,7 +7,7 @@ use daedalus_platform::text::{Buffer, Caret, Carets, ops, ops::Rules};
 use crate::dialogs::{self, Search, Tab};
 use crate::editor::Editor;
 use crate::ext::Action;
-use crate::ide::Ide;
+use crate::ide::{Ide, Tone};
 use crate::{code, debug, run};
 
 fn has_project(i: &Ide) -> bool {
@@ -487,12 +487,39 @@ pub fn all() -> Vec<Action> {
             found.is_some_and(|c| run::can_debug(i, &c))
         }),
         a("stop", "Stop", "Run", "Ctrl+F2", |i| {
-            if let Some(name) = i.runs.list.get(i.runs.active).map(|r| r.config.name.clone()) {
-                i.runs.stop(&name);
+            // The run in view if it goes on, else the chosen configuration.
+            match i.runs.list.get(i.runs.active).filter(|r| r.console.running()) {
+                Some(r) => {
+                    let id = r.console.id;
+                    i.runs.stop_run(id);
+                }
+                None => {
+                    let name = i.runs.selected.clone();
+                    i.runs.stop(&name);
+                }
             }
         })
         .when(|i| i.runs.any())
         .icon("stop-square"),
+        a("save-run", "Save Configuration", "Run", "", |i| {
+            let Some(name) = i.runs.current().filter(|c| c.temporary).map(|c| c.name.clone()) else {
+                return;
+            };
+            i.runs.temporary.retain(|t| t.name != name);
+            for c in i.runs.configs.iter_mut().filter(|c| c.name == name) {
+                c.temporary = false;
+            }
+            let all = i.runs.configs.clone();
+            match i.project.as_ref().map(|p| p.save_runs(&all)) {
+                Some(Err(e)) => i.note(Tone::Error, "The configuration was not saved", &e),
+                _ => i.note(
+                    Tone::Info,
+                    &format!("'{name}' is saved"),
+                    "It is in .daedalus/run.toml, to share with the project.",
+                ),
+            }
+        })
+        .when(|i| i.runs.current().is_some_and(|c| c.temporary)),
         a("edit-runs", "Edit Configurations…", "Run", "", |i| {
             i.dialogs.push(Box::new(dialogs::RunConfigs::new(i)))
         })

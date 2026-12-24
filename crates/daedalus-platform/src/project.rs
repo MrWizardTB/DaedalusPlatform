@@ -61,16 +61,26 @@ impl Project {
         self.root.join(relative).exists()
     }
 
-    pub fn saved_runs(&self) -> Vec<RunConfig> {
-        self.read(&format!("{SETTINGS_DIR}/{RUN_FILE}"))
-            .and_then(|t| toml::from_str::<RunFile>(&t).ok())
-            .unwrap_or_default()
-            .runs
+    /// The saved configurations; an error when the file is there but cannot be read.
+    pub fn saved_runs(&self) -> Result<Vec<RunConfig>, String> {
+        let path = self.root.join(SETTINGS_DIR).join(RUN_FILE);
+        let text = match fs::read_to_string(&path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(format!("{SETTINGS_DIR}/{RUN_FILE}: {e}")),
+        };
+        toml::from_str::<RunFile>(&text)
+            .map(|f| f.runs)
+            .map_err(|e| format!("{SETTINGS_DIR}/{RUN_FILE} is not valid: {}", e.message()))
     }
 
+    /// Writes the configurations that are not found or temporary. A file that cannot
+    /// be read is left alone, so that nothing in it is lost.
     pub fn save_runs(&self, runs: &[RunConfig]) -> Result<(), String> {
+        self.saved_runs()
+            .map_err(|e| format!("{e}. Correct or delete it, then save again."))?;
         let file = RunFile {
-            runs: runs.iter().filter(|r| !r.found).cloned().collect(),
+            runs: runs.iter().filter(|r| !r.found && !r.temporary).cloned().collect(),
         };
         let text = toml::to_string_pretty(&file).map_err(|e| e.to_string())?;
         let dir = self.root.join(SETTINGS_DIR);
@@ -78,18 +88,23 @@ impl Project {
         write_file(&dir.join(RUN_FILE), &text)
     }
 
-    /// Saved configurations first, then what the plugins find.
-    pub fn runs(&self, registry: &Registry) -> Vec<RunConfig> {
-        let mut out = self.saved_runs();
+    /// Saved configurations first, then what the plugins find and nobody saved (by
+    /// name, or as the same thing under another name), and why the saved ones could
+    /// not be read.
+    pub fn runs(&self, registry: &Registry) -> (Vec<RunConfig>, Option<String>) {
+        let (mut out, problem) = match self.saved_runs() {
+            Ok(r) => (r, None),
+            Err(e) => (Vec::new(), Some(e)),
+        };
         for t in &registry.run_types {
             for mut c in t.detect(self) {
-                if !out.iter().any(|o| o.name == c.name) {
+                if !out.iter().any(|o| o.name == c.name || o.same_as(&c)) {
                     c.found = true;
                     out.push(c);
                 }
             }
         }
-        out
+        (out, problem)
     }
 }
 
@@ -327,7 +342,30 @@ mod tests {
             ..run.clone()
         };
         p.save_runs(&[run.clone(), found]).expect("saved");
-        assert_eq!(p.saved_runs(), vec![run]);
+        assert_eq!(p.saved_runs(), Ok(vec![run.clone()]));
+        // A file of 1.0.4 still reads, and new fields come back as they were.
+        fs::write(
+            d.join(".daedalus/run.toml"),
+            "[[run]]\nname = \"dev\"\nkind = \"npm\"\ntarget = \"dev\"\nenv = [[\"PORT\", \"3000\"]]\n",
+        )
+        .expect("w");
+        let old = p.saved_runs().expect("reads");
+        assert_eq!(old[0].env, vec![("PORT".to_string(), "3000".to_string())]);
+        let mut full = run.clone();
+        full.options.insert("manager".into(), "pnpm".into());
+        full.parallel = true;
+        full.before = vec!["build".into()];
+        full.env_file = ".env".into();
+        p.save_runs(std::slice::from_ref(&full)).expect("saved");
+        assert_eq!(p.saved_runs(), Ok(vec![full]));
+        // A broken file is reported and not overwritten.
+        fs::write(d.join(".daedalus/run.toml"), "[[run]\nname =").expect("w");
+        assert!(p.saved_runs().is_err());
+        assert!(p.save_runs(std::slice::from_ref(&run)).is_err());
+        assert_eq!(
+            fs::read_to_string(d.join(".daedalus/run.toml")).expect("r"),
+            "[[run]\nname ="
+        );
         fs::remove_dir_all(d).ok();
     }
 

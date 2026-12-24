@@ -1549,175 +1549,571 @@ impl Dialog for CloneRepo {
 // ---- run configurations -----------------------------------------------------
 
 pub struct RunConfigs {
-    list: Vec<RunConfig>,
+    list: Vec<Item>,
     at: usize,
-    env: String,
+    /// What a file or folder chooser, open over this dialog, gave back.
+    picked: std::rc::Rc<std::cell::RefCell<Option<(Pick, String)>>>,
+    /// Problems are shown once OK, Apply or Run was tried.
+    tried: bool,
+}
+
+struct Item {
+    c: RunConfig,
+    /// Its name when the dialog opened or was last applied, to follow a rename.
+    was: Option<String>,
+}
+
+#[derive(Clone, Copy)]
+enum Pick {
+    Target,
+    Dir,
+    EnvFile,
+    Option(&'static str),
+}
+
+/// What the dialog does at its end.
+#[derive(Clone, Copy, PartialEq)]
+enum End {
+    Stay,
+    Apply,
+    Ok,
+    Run,
+    Cancel,
 }
 
 impl RunConfigs {
     pub fn new(ide: &Ide) -> Self {
-        let list = ide.runs.configs.clone();
-        let at = list.iter().position(|c| c.name == ide.runs.selected).unwrap_or(0);
-        let mut out = Self {
+        let list: Vec<Item> = ide
+            .runs
+            .configs
+            .iter()
+            .map(|c| Item {
+                c: c.clone(),
+                was: Some(c.name.clone()),
+            })
+            .collect();
+        let at = list.iter().position(|i| i.c.name == ide.runs.selected).unwrap_or(0);
+        Self {
             list,
             at,
-            env: String::new(),
-        };
-        out.select(at);
-        out
-    }
-
-    fn select(&mut self, at: usize) {
-        self.keep_env();
-        self.at = at;
-        self.env = self
-            .list
-            .get(at)
-            .map(|c| {
-                c.env
-                    .iter()
-                    .map(|(k, v)| format!("{k}={v}"))
-                    .collect::<Vec<_>>()
-                    .join("; ")
-            })
-            .unwrap_or_default();
-    }
-
-    fn keep_env(&mut self) {
-        if let Some(c) = self.list.get_mut(self.at) {
-            let pair = |s: &str| {
-                s.split_once('=')
-                    .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
-            };
-            c.env = self
-                .env
-                .split(';')
-                .filter_map(pair)
-                .filter(|p| !p.0.is_empty())
-                .collect();
+            picked: std::rc::Rc::default(),
+            tried: false,
         }
     }
+
+    fn configs(&self) -> Vec<RunConfig> {
+        self.list.iter().map(|i| i.c.clone()).collect()
+    }
+
+    /// The first configuration with a problem, and the problem.
+    fn problem(&self) -> Option<(usize, String)> {
+        let all = self.configs();
+        all.iter().enumerate().find_map(|(i, c)| {
+            c.problem(&all).map(|p| {
+                (
+                    i,
+                    format!(
+                        "{}: {p}",
+                        if c.name.trim().is_empty() {
+                            "A configuration"
+                        } else {
+                            c.name.trim()
+                        }
+                    ),
+                )
+            })
+        })
+    }
+
+    /// A name no other configuration has.
+    fn free_name(&self, base: &str) -> String {
+        let mut name = base.to_string();
+        let mut n = 2;
+        while self.list.iter().any(|i| i.c.name == name) {
+            name = format!("{base} ({n})");
+            n += 1;
+        }
+        name
+    }
+
+    /// Saves, and tells the IDE: renames are followed in what runs, in the choice and
+    /// in the configurations that run others first.
+    fn apply(&mut self, ide: &mut Ide) -> bool {
+        let renamed: Vec<(String, String)> = self
+            .list
+            .iter()
+            .filter_map(|i| i.was.clone().filter(|w| *w != i.c.name).map(|w| (w, i.c.name.clone())))
+            .collect();
+        for (old, new) in &renamed {
+            for i in &mut self.list {
+                for b in &mut i.c.before {
+                    if b == old {
+                        b.clone_from(new);
+                    }
+                }
+            }
+            for r in &mut ide.runs.list {
+                if &r.config.name == old {
+                    r.config.name.clone_from(new);
+                }
+            }
+            if &ide.runs.selected == old {
+                ide.runs.selected.clone_from(new);
+            }
+        }
+        // Names that are gone are taken out of the lists of those that ran them first.
+        let names: Vec<String> = self.list.iter().map(|i| i.c.name.clone()).collect();
+        for i in &mut self.list {
+            i.c.before.retain(|b| names.contains(b));
+        }
+        let all = self.configs();
+        if let Some(Err(e)) = ide.project.as_ref().map(|p| p.save_runs(&all)) {
+            ide.note(Tone::Error, "The configurations were not saved", &e);
+            return false;
+        }
+        ide.runs.problem = None;
+        ide.runs.temporary = all.iter().filter(|c| c.temporary).cloned().collect();
+        ide.runs.configs.clone_from(&all);
+        if let Some(c) = all.get(self.at) {
+            ide.runs.selected.clone_from(&c.name);
+        }
+        for i in &mut self.list {
+            i.was = Some(i.c.name.clone());
+        }
+        ide.remember();
+        ide.files_changed();
+        true
+    }
+
+    fn choose(&self, ide: &mut Ide, pick: Pick, title: &'static str, folder: bool, from: &str) {
+        let root = ide.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
+        let start = if from.trim().is_empty() {
+            root.clone()
+        } else {
+            let p = root.join(from.trim());
+            if p.is_dir() {
+                p
+            } else {
+                p.parent().map_or(root.clone(), Path::to_path_buf)
+            }
+        };
+        let back = self.picked.clone();
+        let then = move |_: &mut Ide, chosen: &str| {
+            // Inside the project it is kept relative to it, as the fields are.
+            let path = Path::new(chosen);
+            let shown = path
+                .strip_prefix(&root)
+                .map_or_else(|_| chosen.to_string(), |r| r.to_string_lossy().into_owned());
+            *back.borrow_mut() = Some((pick, shown));
+        };
+        let chooser = if folder {
+            Folder::new(title, "Choose", &start, then)
+        } else {
+            Folder::file(title, "Choose", &start, "", then)
+        };
+        ide.dialogs.push(Box::new(chooser));
+    }
+}
+
+/// A field with a list of what it is often set to, opened at its right.
+fn combo_field(ui: &mut Ui, id: Id, value: &mut String, hint: &str, choices: &[String], width: f32) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        changed |= field(ui, id, value, hint, width - 34.0).changed();
+        let r = icon_button(ui, "chevron-down", "Choose", false);
+        widgets::menu_of(&r, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for c in choices {
+                if widgets::menu_item(ui, "", c, "", true).clicked() {
+                    value.clone_from(c);
+                    changed = true;
+                    ui.close();
+                }
+            }
+        });
+    });
+    changed
+}
+
+/// A field with a button that chooses a file or folder.
+fn path_field(ui: &mut Ui, id: Id, value: &mut String, hint: &str, width: f32) -> (bool, bool) {
+    let mut changed = false;
+    let mut browse = false;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        changed = field(ui, id, value, hint, width - 34.0).changed();
+        browse = icon_button(ui, "folder", "Choose…", false).clicked();
+    });
+    (changed, browse)
 }
 
 impl Dialog for RunConfigs {
     fn show(&mut self, ui: &mut Ui, ide: &mut Ide) -> bool {
-        let mut done = false;
-        let mut cancel = false;
+        // What a chooser gave back.
+        if let Some((pick, value)) = self.picked.borrow_mut().take()
+            && let Some(item) = self.list.get_mut(self.at)
+        {
+            let c = &mut item.c;
+            match pick {
+                Pick::Target => c.target = value,
+                Pick::Dir => c.dir = value,
+                Pick::EnvFile => c.env_file = value,
+                Pick::Option(k) => {
+                    c.options.insert(k.into(), value);
+                }
+            }
+            c.found = false;
+        }
+        let mut end = End::Stay;
         let types = ide.registry.run_types.clone();
-        let width = (ui.ctx().content_rect().width() - 32.0).min(760.0);
-        let side = width - 324.0;
-        let keep = modal(ui, "runs", width, "Run Configurations", |ui| {
+        let project = ide.project.clone();
+        let screen = ui.ctx().content_rect();
+        let width = (screen.width() - 32.0).min(940.0);
+        let height = (screen.height() - 200.0).clamp(300.0, 560.0);
+        let left = 270.0;
+        let side = width - 40.0 - left - 18.0;
+        let keep = modal(ui, "runs", width, "Run/Debug Configurations", |ui| {
             let p = theme::p();
             ui.horizontal_top(|ui| {
+                // ---- the list, grouped by kind
                 ui.vertical(|ui| {
-                    ui.set_width(250.0);
+                    ui.set_width(left);
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 2.0;
-                        let r = icon_button(ui, "add", "Add", false);
-                        egui::Popup::menu(&r).frame(crate::widgets::popup_frame()).show(|ui| {
+                        let r = icon_button(ui, "add", "Add New Configuration", false);
+                        widgets::menu_of(&r, |ui| {
+                            ui.spacing_mut().item_spacing.y = 0.0;
                             for t in &types {
-                                if crate::widgets::menu_item(ui, t.icon(), t.name(), "", true).clicked() {
-                                    let mut name = t.name().to_string();
-                                    let mut n = 2;
-                                    while self.list.iter().any(|c| c.name == name) {
-                                        name = format!("{} {n}", t.name());
-                                        n += 1;
-                                    }
-                                    self.list.push(RunConfig {
-                                        name,
-                                        kind: t.id().into(),
-                                        ..RunConfig::default()
+                                if widgets::menu_item(ui, t.icon(), t.name(), "", true).clicked() {
+                                    let name = self.free_name("Unnamed");
+                                    self.list.push(Item {
+                                        c: RunConfig {
+                                            name,
+                                            kind: t.id().into(),
+                                            ..RunConfig::default()
+                                        },
+                                        was: None,
                                     });
-                                    self.select(self.list.len() - 1);
+                                    self.at = self.list.len() - 1;
                                     ui.close();
                                 }
                             }
                         });
-                        let own = self.list.get(self.at).is_some_and(|c| !c.found);
-                        ui.add_enabled_ui(own, |ui| {
-                            if icon_button(ui, "minus", "Remove", false).clicked() {
+                        let some = self.at < self.list.len();
+                        ui.add_enabled_ui(some, |ui| {
+                            if icon_button(ui, "minus", "Remove Configuration", false).clicked() {
                                 self.list.remove(self.at);
-                                self.at = usize::MAX;
-                                self.select(0);
+                                self.at = self.at.min(self.list.len().saturating_sub(1));
+                            }
+                            if icon_button(ui, "copy", "Copy Configuration", false).clicked() {
+                                // A found one that is copied is saved too: the copy, which
+                                // starts the same thing, would hide it otherwise.
+                                self.list[self.at].c.found = false;
+                                let mut c = self.list[self.at].c.clone();
+                                c.temporary = false;
+                                c.name = self.free_name(&format!("{} (copy)", c.name));
+                                self.list.insert(self.at + 1, Item { c, was: None });
+                                self.at += 1;
+                            }
+                        });
+                        let temporary = self.list.get(self.at).is_some_and(|i| i.c.temporary || i.c.found);
+                        ui.add_enabled_ui(temporary, |ui| {
+                            if icon_button(ui, "save", "Save Configuration", false).clicked() {
+                                let c = &mut self.list[self.at].c;
+                                c.temporary = false;
+                                c.found = false;
+                            }
+                        });
+                        // Up and down among those of its kind.
+                        let kind = self.list.get(self.at).map(|i| i.c.kind.clone()).unwrap_or_default();
+                        let prev = (0..self.at).rev().find(|&i| self.list[i].c.kind == kind);
+                        let next = (self.at + 1..self.list.len()).find(|&i| self.list[i].c.kind == kind);
+                        ui.add_enabled_ui(some && prev.is_some(), |ui| {
+                            if icon_button(ui, "chevron-up", "Move Up", false).clicked()
+                                && let Some(i) = prev
+                            {
+                                self.list.swap(i, self.at);
+                                self.at = i;
+                            }
+                        });
+                        ui.add_enabled_ui(some && next.is_some(), |ui| {
+                            if icon_button(ui, "chevron-down", "Move Down", false).clicked()
+                                && let Some(i) = next
+                            {
+                                self.list.swap(i, self.at);
+                                self.at = i;
                             }
                         });
                     });
                     ScrollArea::vertical()
-                        .max_height((ui.ctx().content_rect().height() - 260.0).clamp(120.0, 330.0))
-                        .min_scrolled_height((ui.ctx().content_rect().height() - 260.0).clamp(120.0, 330.0))
+                        .id_salt("run list")
+                        .max_height(height)
+                        .min_scrolled_height(height)
                         .auto_shrink(false)
                         .show(ui, |ui| {
                             ui.spacing_mut().item_spacing.y = 0.0;
                             let mut to = None;
-                            for (i, c) in self.list.iter().enumerate() {
-                                let (r, resp) = row(ui, 27.0, i == self.at, &c.name);
-                                let icon = types.iter().find(|t| t.id() == c.kind).map_or("", |t| t.icon());
-                                icons::color(ui.painter(), icon, pos2(r.left() + 22.0, r.center().y), 16.0, p.dim);
-                                text(
-                                    ui.painter(),
-                                    pos2(r.left() + 38.0, r.center().y),
-                                    Align2::LEFT_CENTER,
-                                    &c.name,
-                                    theme::ui(13.0),
-                                    if c.found { p.dim } else { p.text },
-                                    r.width() - 50.0,
-                                );
-                                if resp.clicked() {
-                                    to = Some(i);
+                            // Kinds in the order of the plugins, then any no plugin knows.
+                            let mut kinds: Vec<String> = types.iter().map(|t| t.id().to_string()).collect();
+                            for i in &self.list {
+                                if !kinds.contains(&i.c.kind) {
+                                    kinds.push(i.c.kind.clone());
+                                }
+                            }
+                            for kind in &kinds {
+                                let t = types.iter().find(|t| t.id() == kind);
+                                if !self.list.iter().any(|i| &i.c.kind == kind) {
+                                    continue;
+                                }
+                                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
+                                icons::color(ui.painter(), t.map_or("package", |t| t.icon()), pos2(r.left() + 16.0, r.center().y), 16.0, p.dim);
+                                text(ui.painter(), pos2(r.left() + 32.0, r.center().y), Align2::LEFT_CENTER, t.map_or(kind.as_str(), |t| t.name()), theme::semibold(13.0), p.text, r.width() - 40.0);
+                                for (i, item) in self.list.iter().enumerate().filter(|(_, i)| &i.c.kind == kind) {
+                                    let c = &item.c;
+                                    let (r, resp) = row(ui, 26.0, i == self.at, &c.name);
+                                    let shown = if c.name.trim().is_empty() { "(no name)" } else { c.name.as_str() };
+                                    let faint = c.found || c.temporary;
+                                    let wrong = self.tried && c.problem(&self.list.iter().map(|i| i.c.clone()).collect::<Vec<_>>()).is_some();
+                                    text(
+                                        ui.painter(),
+                                        pos2(r.left() + 34.0, r.center().y),
+                                        Align2::LEFT_CENTER,
+                                        shown,
+                                        theme::ui(13.0),
+                                        if wrong { p.red } else if faint { p.dim } else { p.text },
+                                        r.width() - 44.0,
+                                    );
+                                    let resp = if c.found {
+                                        resp.on_hover_text("Found in the project. It is saved once you change it.")
+                                    } else if c.temporary {
+                                        resp.on_hover_text("Temporary: made to run one file. Save it to keep it.")
+                                    } else {
+                                        resp
+                                    };
+                                    if resp.clicked() {
+                                        to = Some(i);
+                                    }
                                 }
                             }
                             if let Some(i) = to {
-                                self.select(i);
+                                self.at = i;
                             }
                         });
                 });
-                ui.add_space(14.0);
+                ui.add_space(18.0);
+                // ---- the chosen configuration
                 ui.vertical(|ui| {
                     ui.set_width(side);
-                    ui.set_min_height((ui.ctx().content_rect().height() - 230.0).clamp(140.0, 360.0));
                     let at = self.at;
-                    let Some(c) = self.list.get_mut(at) else {
-                        crate::widgets::empty(ui, "Nothing to run yet", "Add a configuration with +");
+                    let others: Vec<String> = self
+                        .list
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, _)| *i != at)
+                        .map(|(_, i)| i.c.name.clone())
+                        .collect();
+                    let Some(item) = self.list.get_mut(at) else {
+                        ui.set_min_height(height + 30.0);
+                        crate::widgets::empty(ui, "No configurations", "Add one with +: a script of the project, a file, tests…");
                         return;
                     };
-                    let kind = types.iter().find(|t| t.id() == c.kind);
+                    let c = &mut item.c;
+                    let kind = types.iter().find(|t| t.id() == c.kind).cloned();
                     let before = c.clone();
                     let id = |s: &str| Id::unique(("run config", s, at));
-                    name_label(ui, "Name");
-                    field(ui, id("name"), &mut c.name, "", side);
-                    name_label(ui, kind.map_or("What to run", |t| t.target_label()));
-                    field(ui, id("target"), &mut c.target, "", side);
-                    name_label(ui, "Arguments");
-                    field(ui, id("args"), &mut c.args, "", side);
-                    name_label(ui, "Folder, inside the project");
-                    field(ui, id("dir"), &mut c.dir, "The project folder", side);
-                    name_label(ui, "Environment");
-                    let env = field(ui, id("env"), &mut self.env, "PORT=3000; MODE=test", side).changed();
-                    if c.found {
-                        ui.label(RichText::new("Found in the project. It is saved once you change it.").color(p.faint));
-                    }
-                    if *c != before || env {
+                    let mut pick = None;
+                    ScrollArea::vertical()
+                        .id_salt(("run form", at))
+                        .max_height(height + 30.0)
+                        .min_scrolled_height(height + 30.0)
+                        .auto_shrink(false)
+                        .show(ui, |ui| {
+                            ui.set_width(side - 12.0);
+                            let w = side - 14.0;
+                            ui.horizontal(|ui| {
+                                ui.vertical(|ui| {
+                                    name_label(ui, "Name");
+                                    field(ui, id("name"), &mut c.name, "", w - 200.0);
+                                });
+                                ui.add_space(12.0);
+                                ui.vertical(|ui| {
+                                    ui.add_space(26.0);
+                                    check(ui, &mut c.parallel, "Allow multiple instances")
+                                        .on_hover_text("Run it again while it runs, in a new tab, instead of stopping it first.");
+                                });
+                            });
+                            if let Some(t) = &kind {
+                                name_label(ui, t.target_label());
+                                let choices = project.as_ref().map(|p| t.targets(p)).unwrap_or_default();
+                                if t.target_is_file() {
+                                    if path_field(ui, id("target"), &mut c.target, "", w).1 {
+                                        pick = Some((Pick::Target, false));
+                                    }
+                                } else if choices.is_empty() {
+                                    field(ui, id("target"), &mut c.target, "", w);
+                                } else {
+                                    combo_field(ui, id("target"), &mut c.target, "", &choices, w);
+                                }
+                                let fields = project.as_ref().map(|p| t.fields(p)).unwrap_or_default();
+                                for f in fields {
+                                    let value = c.options.entry(f.key.to_string()).or_default();
+                                    match &f.kind {
+                                        daedalus_platform::ext::FieldKind::Check => {
+                                            let mut on = value == "true";
+                                            if check(ui, &mut on, f.label).changed() {
+                                                *value = if on { "true".into() } else { String::new() };
+                                            }
+                                        }
+                                        daedalus_platform::ext::FieldKind::Text => {
+                                            name_label(ui, f.label);
+                                            field(ui, id(f.key), value, &f.hint, w);
+                                        }
+                                        daedalus_platform::ext::FieldKind::Choice(list) => {
+                                            name_label(ui, f.label);
+                                            combo_field(ui, id(f.key), value, &f.hint, list, w);
+                                        }
+                                        daedalus_platform::ext::FieldKind::File => {
+                                            name_label(ui, f.label);
+                                            if path_field(ui, id(f.key), value, &f.hint, w).1 {
+                                                pick = Some((Pick::Option(f.key), false));
+                                            }
+                                        }
+                                    }
+                                }
+                                c.options.retain(|_, v| !v.is_empty());
+                            } else {
+                                ui.label(RichText::new(format!("No plugin knows the kind \"{}\": it cannot be changed or run here.", c.kind)).color(p.red));
+                            }
+                            name_label(ui, "Arguments");
+                            field(ui, id("args"), &mut c.args, "", w);
+                            name_label(ui, "Working folder, inside the project");
+                            if path_field(ui, id("dir"), &mut c.dir, "The project folder", w).1 {
+                                pick = Some((Pick::Dir, true));
+                            }
+                            // ---- environment
+                            name_label(ui, "Environment variables");
+                            let mut gone = None;
+                            for (i, (k, v)) in c.env.iter_mut().enumerate() {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 4.0;
+                                    field(ui, id(&format!("env name {i}")), k, "NAME", (w - 34.0) * 0.38);
+                                    field(ui, id(&format!("env value {i}")), v, "value", (w - 34.0) * 0.62 - 4.0);
+                                    if icon_button(ui, "close", "Remove Variable", false).clicked() {
+                                        gone = Some(i);
+                                    }
+                                });
+                            }
+                            if let Some(i) = gone {
+                                c.env.remove(i);
+                            }
+                            ui.horizontal(|ui| {
+                                if button(ui, "Add Variable", Look::Plain).clicked() {
+                                    c.env.push((String::new(), String::new()));
+                                }
+                            });
+                            name_label(ui, "Variables from a file (.env)");
+                            if path_field(ui, id("env file"), &mut c.env_file, "None", w).1 {
+                                pick = Some((Pick::EnvFile, false));
+                            }
+                            // ---- before launch
+                            name_label(ui, "Before launch: run these first; each has to succeed");
+                            let mut gone = None;
+                            for (i, b) in c.before.iter().enumerate() {
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new(format!("{}.  {b}", i + 1)).color(p.text));
+                                    if icon_button(ui, "close", "Remove", false).clicked() {
+                                        gone = Some(i);
+                                    }
+                                });
+                            }
+                            if let Some(i) = gone {
+                                c.before.remove(i);
+                            }
+                            let can: Vec<&String> = others.iter().filter(|o| !c.before.contains(o)).collect();
+                            ui.add_enabled_ui(!can.is_empty(), |ui| {
+                                let r = button(ui, "Add a Configuration…", Look::Plain);
+                                widgets::menu_of(&r, |ui| {
+                                    ui.spacing_mut().item_spacing.y = 0.0;
+                                    for o in &can {
+                                        if widgets::menu_item(ui, "", o, "", true).clicked() {
+                                            c.before.push((*o).clone());
+                                            ui.close();
+                                        }
+                                    }
+                                });
+                            });
+                            ui.add_space(6.0);
+                            if c.found {
+                                ui.label(RichText::new("Found in the project. It is saved once you change it.").color(p.faint));
+                            } else if c.temporary {
+                                ui.label(RichText::new("Temporary: made to run one file. Save it with the button above the list to keep it.").color(p.faint));
+                            }
+                        });
+                    if *c != before && c.found {
                         c.found = false;
+                    }
+                    if let Some((what, folder)) = pick {
+                        let from = match what {
+                            Pick::Target => c.target.clone(),
+                            Pick::Dir => c.dir.clone(),
+                            Pick::EnvFile => c.env_file.clone(),
+                            Pick::Option(k) => c.option(k).to_string(),
+                        };
+                        let title = if folder { "Working Folder" } else { "Choose a File" };
+                        self.choose(ide, what, title, folder, &from);
                     }
                 });
             });
+            let problem = self.problem();
+            ui.horizontal(|ui| {
+                if let Some((_, why)) = problem.as_ref().filter(|_| self.tried) {
+                    ui.label(RichText::new(why).color(p.red));
+                } else if let Some(why) = &ide.runs.problem {
+                    ui.label(RichText::new(format!("{why}. It is not saved until that is corrected.")).color(p.red));
+                }
+            });
             buttons(ui, |ui| {
-                done = button(ui, "Save", Look::Main).clicked() || (entered(ui) && !ui.ctx().text_edit_focused());
-                cancel = button(ui, "Cancel", Look::Plain).clicked();
+                if button(ui, "Apply", Look::Plain).clicked() {
+                    end = End::Apply;
+                }
+                if button(ui, "Cancel", Look::Plain).clicked() {
+                    end = End::Cancel;
+                }
+                if button(ui, "OK", Look::Main).clicked() || (entered(ui) && !ui.ctx().text_edit_focused()) {
+                    end = End::Ok;
+                }
+                let can_run = self
+                    .list
+                    .get(self.at)
+                    .is_some_and(|i| types.iter().any(|t| t.id() == i.c.kind));
+                ui.add_enabled_ui(can_run, |ui| {
+                    if button(ui, "Run", Look::Plain).clicked() {
+                        end = End::Run;
+                    }
+                });
             });
         });
-        if done {
-            self.keep_env();
-            if let Some(c) = self.list.get(self.at) {
-                ide.runs.selected.clone_from(&c.name);
+        match end {
+            End::Stay => keep,
+            End::Cancel => false,
+            End::Apply | End::Ok | End::Run => {
+                self.tried = true;
+                if let Some((i, _)) = self.problem() {
+                    self.at = i;
+                    return true;
+                }
+                if !self.apply(ide) {
+                    return true;
+                }
+                if end == End::Run
+                    && let Some(c) = self.list.get(self.at).map(|i| i.c.clone())
+                {
+                    crate::run::start(ide, c, false);
+                }
+                end == End::Apply
             }
-            if let Some(Err(e)) = ide.project.as_ref().map(|p| p.save_runs(&self.list)) {
-                ide.note(Tone::Error, "The configurations were not saved", &e);
-            }
-            ide.runs.configs.clone_from(&self.list);
-            ide.files_changed();
         }
-        keep && !done && !cancel
     }
 }
 
