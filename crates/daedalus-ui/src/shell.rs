@@ -1539,6 +1539,7 @@ fn status_bar(ui: &mut Ui, ide: &mut Ide, bar: Rect) {
             format!("{} spaces", e.rules.indent.len())
         };
         let ending = if e.buffer.crlf() { "CRLF" } else { "LF" };
+        let encoding = if e.buffer.bom() { "UTF-8 BOM" } else { "UTF-8" };
         let head = e.carets.primary();
         let (l, c) = e.buffer.line_col(head.head);
         let mut place = format!("{}:{}", l + 1, c + 1);
@@ -1553,12 +1554,13 @@ fn status_bar(ui: &mut Ui, ide: &mut Ide, bar: Rect) {
                 if widgets::menu_item(ui, if name == indent { "check" } else { "" }, name, "", true).clicked() {
                     if let Some(e) = ide.editor_mut() {
                         e.rules.indent = value.into();
+                        e.indent_decided = Some(value.into());
                     }
                     ui.close();
                 }
             }
         });
-        piece(ui, "encoding", None, "UTF-8", "Files are read and written as UTF-8");
+        piece(ui, "encoding", None, encoding, "Files are read and written as UTF-8");
         let r = piece(ui, "ending", None, ending, "Line endings");
         Popup::menu(&r).frame(widgets::popup_frame()).show(|ui| {
             for (name, crlf) in [("LF", false), ("CRLF", true)] {

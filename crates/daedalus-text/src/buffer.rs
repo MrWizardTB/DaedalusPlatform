@@ -56,6 +56,8 @@ const MAX_STEPS: usize = 2000;
 pub struct Buffer {
     rope: Rope,
     crlf: bool,
+    /// The file starts with a UTF-8 byte-order mark, written back on save.
+    bom: bool,
     version: u64,
     undo: Vec<Step>,
     redo: Vec<Step>,
@@ -83,6 +85,7 @@ impl Buffer {
         Self {
             rope,
             crlf,
+            bom: false,
             version: 0,
             undo: Vec::new(),
             redo: Vec::new(),
@@ -100,7 +103,17 @@ impl Buffer {
     /// The text with its own line endings, as it belongs on disk.
     pub fn to_disk(&self) -> String {
         let text = self.rope.to_string();
-        if self.crlf { text.replace('\n', "\r\n") } else { text }
+        let text = if self.crlf { text.replace('\n', "\r\n") } else { text };
+        if self.bom { format!("\u{feff}{text}") } else { text }
+    }
+
+    pub fn bom(&self) -> bool {
+        self.bom
+    }
+
+    /// Whether the file is written with a byte-order mark; the text stays as it is.
+    pub fn set_bom(&mut self, bom: bool) {
+        self.bom = bom;
     }
 
     pub fn line_ending(&self) -> &'static str {
@@ -498,6 +511,9 @@ mod tests {
         assert_eq!(b.len_lines(), 3);
         assert_eq!(b.line_len(0), 1);
         assert_eq!(b.to_disk(), "a\r\nb\r\n");
+        let mut b = b;
+        b.set_bom(true);
+        assert_eq!(b.to_disk(), "\u{feff}a\r\nb\r\n");
     }
 
     #[test]

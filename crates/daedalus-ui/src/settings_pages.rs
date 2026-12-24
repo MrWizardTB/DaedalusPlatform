@@ -156,9 +156,20 @@ fn number(ui: &mut Ui, ide: &mut Ide, path: &Path, glob: &str, key: &str, label:
     let text = file(ide, path);
     let had = editorconfig::section(&text, glob).get(key).cloned().unwrap_or_default();
     let id = Id::unique(("style number", glob.to_string(), key.to_string()));
-    let mut typed = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| had.clone());
+    let fid = id.with("f");
+    // What is being typed, while it is; else what the file says.
+    let focused = ui.memory(|m| m.has_focus(fid));
+    let mut typed = if focused {
+        ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| had.clone())
+    } else {
+        had.clone()
+    };
     row(ui, label, |ui| {
-        if field(ui, id.with("f"), &mut typed, hint, 80.0).changed() {
+        let r = field(ui, fid, &mut typed, hint, 80.0);
+        if !r.has_focus() {
+            ui.data_mut(|d| d.remove::<String>(id));
+        }
+        if r.changed() {
             typed.retain(|c| c.is_ascii_digit());
             ui.data_mut(|d| d.insert_temp(id, typed.clone()));
             if typed != had && (typed.is_empty() || typed.parse::<u32>().is_ok_and(|n| n > 0)) {
@@ -585,10 +596,24 @@ pub fn live_templates(ui: &mut Ui, ide: &mut Ide) {
             name_label(ui, "Text");
             let rows = t.text.lines().count().clamp(3, 8);
             widgets::code_field(ui, Id::unique(("lt text", i)), &mut t.text, "print($END$)", width, rows);
-            let mut langs = t.languages.join(", ");
+            // The text as typed while the field has the focus, so a comma can be typed.
+            let lid = Id::unique(("lt langs", i));
+            let focused = ui.memory(|m| m.has_focus(lid));
+            let mut langs = if focused {
+                ui.data(|d| d.get_temp::<String>(lid.with("t")))
+                    .unwrap_or_else(|| t.languages.join(", "))
+            } else {
+                t.languages.join(", ")
+            };
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Languages").color(p.text));
-                if field(ui, Id::unique(("lt langs", i)), &mut langs, "All of them", 300.0).changed() {
+                let r = field(ui, lid, &mut langs, "All of them", 300.0);
+                if r.has_focus() {
+                    ui.data_mut(|d| d.insert_temp(lid.with("t"), langs.clone()));
+                } else {
+                    ui.data_mut(|d| d.remove::<String>(lid.with("t")));
+                }
+                if r.changed() {
                     t.languages = langs
                         .split([',', ' '])
                         .map(str::trim)

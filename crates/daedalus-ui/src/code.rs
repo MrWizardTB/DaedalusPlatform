@@ -1271,7 +1271,10 @@ pub fn format(ide: &mut Ide, save: bool) {
     }
     let Some(e) = ide.editor() else { return };
     let tab = e.rules.indent == "\t";
-    let size = if tab { 4 } else { e.rules.indent.len() };
+    let width = daedalus_platform::editorconfig::style_of(&e.path)
+        .tab_width()
+        .unwrap_or(4);
+    let size = if tab { width } else { e.rules.indent.len() };
     let version = e.buffer.version();
     let params =
         json!({"textDocument": {"uri": lsp::to_uri(&path)}, "options": {"tabSize": size, "insertSpaces": !tab}});

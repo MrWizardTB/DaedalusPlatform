@@ -1182,7 +1182,11 @@ impl Ide {
         let picture = crate::picture::Picture::open(path);
         let content = match project::read_text(path) {
             _ if picture.is_some() => picture.map_or(Content::Away, |p| Content::Picture(Box::new(p))),
-            Ok(text) => Content::Editor(Box::new(Editor::new(path, &text, &self.registry, &self.syntaxes))),
+            Ok(text) => {
+                let mut e = Editor::new(path, &text, &self.registry, &self.syntaxes);
+                e.buffer.set_bom(project::has_bom(path));
+                Content::Editor(Box::new(e))
+            }
             Err(e) => Content::Message(e),
         };
         let title = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
@@ -1372,6 +1376,11 @@ impl Ide {
         let style = daedalus_platform::editorconfig::style_of(&e.path);
         trim = style.flag("trim_trailing_whitespace").unwrap_or(trim);
         newline = style.flag("insert_final_newline").unwrap_or(newline);
+        match style.get("end_of_line") {
+            Some("crlf") => e.buffer.set_crlf(true),
+            Some("lf") => e.buffer.set_crlf(false),
+            _ => {}
+        }
         e.tidy_for_save(trim, newline, &self.syntaxes);
         let path = e.path.clone();
         // What was there before the first change is a version too.
@@ -1384,6 +1393,12 @@ impl Ide {
                 e.buffer.mark_saved();
                 e.disk_time = project::modified(&path);
                 self.code.saved(&path);
+                if path
+                    .file_name()
+                    .is_some_and(|n| n == daedalus_platform::editorconfig::FILE)
+                {
+                    self.read_styles_again();
+                }
                 true
             }
             Err(err) => {
@@ -1469,8 +1484,9 @@ impl Ide {
             };
             if !e.buffer.is_dirty() {
                 e.set_text(&text, &self.syntaxes);
+                e.buffer.set_bom(project::has_bom(&e.path));
                 e.buffer.mark_saved();
-            } else if text != e.buffer.to_disk() {
+            } else if text != e.buffer.to_disk().trim_start_matches('\u{feff}') {
                 lost.push(e.path.clone());
             }
         }
@@ -1481,6 +1497,7 @@ impl Ide {
                 let syntaxes = ide.syntaxes.clone();
                 if let (Ok(text), Some(e)) = (project::read_text(&p), ide.editor_of(&p)) {
                     e.set_text(&text, &syntaxes);
+                    e.buffer.set_bom(project::has_bom(&p));
                     e.buffer.mark_saved();
                 }
             });

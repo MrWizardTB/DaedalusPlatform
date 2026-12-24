@@ -213,6 +213,13 @@ pub fn read_text(path: &Path) -> Result<String, String> {
     String::from_utf8(bytes).map_err(|_| "This file is not UTF-8".into())
 }
 
+/// Does the file start with a UTF-8 byte-order mark? [`read_text`] leaves it out.
+pub fn has_bom(path: &Path) -> bool {
+    use std::io::Read;
+    let mut head = [0u8; 3];
+    fs::File::open(path).and_then(|mut f| f.read_exact(&mut head)).is_ok() && head == *b"\xEF\xBB\xBF"
+}
+
 /// Writes beside the file first, so a crash never leaves half a file. A link
 /// stays a link, and the file keeps its permissions.
 pub fn write_file(path: &Path, text: &str) -> Result<(), String> {
