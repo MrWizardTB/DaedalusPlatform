@@ -329,8 +329,10 @@ fn toolbar(ui: &mut Ui, ide: &mut Ide, bar: Rect) {
                     }
                 });
             }
-            let icon = if running { "rerun" } else { "play" };
-            let name = if running { "Rerun" } else { "Run" };
+            // One that runs several at once starts another instead.
+            let again = running && !current.as_ref().is_some_and(|c| c.parallel);
+            let icon = if again { "rerun" } else { "play" };
+            let name = if again { "Rerun" } else { "Run" };
             ui.add_enabled_ui(current.is_some(), |ui| {
                 if widgets::icon_button_sized(ui, icon, &tip(ide, name, "run"), false, 30.0, Some(p.green)).clicked() {
                     ide.run_action("run");
@@ -845,7 +847,11 @@ fn run_row(
                     start_from_menu(ide, c.clone(), true);
                     ui.close();
                 }
-                let (icon, tip) = if running { ("rerun", "Rerun") } else { ("play", "Run") };
+                let (icon, tip) = if running && !c.parallel {
+                    ("rerun", "Rerun")
+                } else {
+                    ("play", "Run")
+                };
                 if widgets::icon_button_sized(ui, icon, tip, false, 24.0, Some(p.green)).clicked() {
                     start_from_menu(ide, c.clone(), false);
                     ui.close();

@@ -1639,28 +1639,29 @@ impl RunConfigs {
     /// Saves, and tells the IDE: renames are followed in what runs, in the choice and
     /// in the configurations that run others first.
     fn apply(&mut self, ide: &mut Ide) -> bool {
-        let renamed: Vec<(String, String)> = self
+        // Old names to new, all at once: two configurations that swap names stay apart.
+        let renamed: std::collections::HashMap<String, String> = self
             .list
             .iter()
             .filter_map(|i| i.was.clone().filter(|w| *w != i.c.name).map(|w| (w, i.c.name.clone())))
             .collect();
-        for (old, new) in &renamed {
-            for i in &mut self.list {
-                for b in &mut i.c.before {
-                    if b == old {
-                        b.clone_from(new);
-                    }
-                }
+        let follow = |name: &mut String| {
+            if let Some(new) = renamed.get(name.as_str()) {
+                name.clone_from(new);
             }
-            for r in &mut ide.runs.list {
-                if &r.config.name == old {
-                    r.config.name.clone_from(new);
-                }
-            }
-            if &ide.runs.selected == old {
-                ide.runs.selected.clone_from(new);
+        };
+        for i in &mut self.list {
+            i.c.before.iter_mut().for_each(follow);
+            // A variable without a name is not one.
+            i.c.env.retain(|(k, _)| !k.trim().is_empty());
+            for (k, _) in &mut i.c.env {
+                *k = k.trim().to_string();
             }
         }
+        for r in &mut ide.runs.list {
+            follow(&mut r.config.name);
+        }
+        follow(&mut ide.runs.selected);
         // Names that are gone are taken out of the lists of those that ran them first.
         let names: Vec<String> = self.list.iter().map(|i| i.c.name.clone()).collect();
         for i in &mut self.list {
