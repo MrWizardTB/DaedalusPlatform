@@ -1,5 +1,5 @@
-//! The AI Assistant window: questions about the code, answered by a model on this
-//! computer, word by word. The conversation is kept while the window is open and
+//! The AI Assistant window: questions about the code, answered word by word by a model
+//! on this computer, or by one of OpenRouter, Anthropic or Google with the user's key. The conversation is kept while the window is open and
 //! goes with New Chat or when the IDE closes; nothing of it is written to disk.
 
 use std::collections::HashMap;
@@ -15,6 +15,7 @@ use daedalus_ui::ext::{Side, ToolWindow};
 use daedalus_ui::ide::{Ide, Tone};
 use daedalus_ui::{icons, markdown, theme, widgets};
 
+use crate::cloud::{self, Provider};
 use crate::helper::Question;
 use crate::model::{self, Model};
 use crate::server::Message;
@@ -22,6 +23,12 @@ use crate::server::Message;
 pub const ID: &str = "ai-assistant";
 /// The setting with the model the Assistant uses.
 pub const MODEL: &str = "daedalus-ai.model";
+/// Where the Assistant's answers come from: "local", or a company's id.
+pub const ENGINE: &str = "daedalus-ai.engine";
+/// Code offered as you type and Write Comment may go to the company too.
+pub const CLOUD_QUICK: &str = "daedalus-ai.cloud-quick";
+/// The whole conversation sent at most to a company's model, in characters.
+const MOST_SENT_CLOUD: usize = 200_000;
 /// The longest answer, in tokens.
 const MOST: usize = 1024;
 /// The code sent along with a question at most, in characters (about 1,500 tokens).
@@ -32,11 +39,68 @@ const MOST_SENT: usize = 10_000;
 /// Lines around the caret sent when nothing is selected.
 const AROUND: usize = 30;
 
-const SYSTEM: &str = "You are Daedalus AI, the coding assistant of the Daedalus IDE, running on the \
-user's computer. Answer briefly and exactly. Put code in fenced blocks that name the language. \
+const SYSTEM: &str = "You are Daedalus AI, the coding assistant of the Daedalus IDE, helping a developer \
+with their code. Answer briefly and exactly. Put code in fenced blocks that name the language. \
 When you are not sure, say so.";
 
-/// The model chosen in the settings, or the first.
+/// What answers the Assistant.
+#[derive(Clone)]
+pub enum Engine {
+    Local(&'static Model),
+    Cloud(Provider, String),
+}
+
+impl Engine {
+    /// "Qwen2.5-Coder-1.5B-Instruct", "claude-opus-5-6 · Anthropic".
+    pub fn label(&self) -> String {
+        match self {
+            Self::Local(m) => m.name.into(),
+            Self::Cloud(p, m) if m.is_empty() => format!("{} (no model chosen)", p.name()),
+            Self::Cloud(p, m) => format!("{m} · {}", p.name()),
+        }
+    }
+}
+
+/// The setting with the model of a company.
+pub fn cloud_model_setting(p: Provider) -> String {
+    format!("daedalus-ai.{}.model", p.id())
+}
+
+/// The model of a company the user chose, or the first one it offers.
+pub fn cloud_model(ide: &Ide, p: Provider) -> String {
+    ide.settings
+        .plugin
+        .get(&cloud_model_setting(p))
+        .cloned()
+        .unwrap_or_else(|| p.first_model().to_string())
+}
+
+pub fn engine(ide: &Ide) -> Engine {
+    match ide.settings.plugin.get(ENGINE).and_then(|e| Provider::by_id(e)) {
+        Some(p) => Engine::Cloud(p, cloud_model(ide, p)),
+        None => Engine::Local(chosen(ide)),
+    }
+}
+
+/// Ready to answer: the model is here, or the company has a key and a model.
+pub fn ready(ide: &Ide) -> bool {
+    match engine(ide) {
+        Engine::Local(m) => model::installed(&ide.env, m),
+        Engine::Cloud(p, m) => !m.is_empty() && cloud::key(&ide.env, p).is_some(),
+    }
+}
+
+/// The company small jobs go to, when the user allowed it.
+pub fn quick_cloud(ide: &Ide) -> Option<(Provider, String, String)> {
+    if ide.settings.plugin.get(CLOUD_QUICK).is_none_or(|v| v != "true") {
+        return None;
+    }
+    let Engine::Cloud(p, m) = engine(ide) else { return None };
+    let (key, _) = cloud::key(&ide.env, p)?;
+    (!m.is_empty()).then_some((p, m, key))
+}
+
+/// The local model chosen in the settings, or the first.
 pub fn chosen(ide: &Ide) -> &'static Model {
     ide.settings
         .plugin
@@ -83,12 +147,14 @@ struct Turn {
     sent: String,
     /// "main.ts, lines 12–40".
     about: Option<String>,
-    model: Option<&'static str>,
+    model: Option<String>,
     /// Why the answer may be slow.
     warning: Option<String>,
     /// Ended by Stop, or by an error (said here).
     stopped: bool,
     error: Option<String>,
+    /// Why it ended early (cut at its longest, declined).
+    note: Option<String>,
 }
 
 struct Live {
@@ -101,6 +167,7 @@ struct Stream {
     text: String,
     loading: Option<String>,
     warning: Option<String>,
+    note: Option<String>,
     ended: Option<Result<(), String>>,
 }
 
@@ -144,6 +211,7 @@ pub fn poll(ide: &mut Ide) {
     let text = std::mem::take(&mut s.text);
     let ended = s.ended.take();
     let warning = s.warning.take();
+    let note = s.note.take();
     drop(s);
     if let Some(t) = chat.turns.last_mut()
         && !t.user
@@ -152,6 +220,9 @@ pub fn poll(ide: &mut Ide) {
         t.sent.push_str(&text);
         if warning.is_some() {
             t.warning = warning;
+        }
+        if note.is_some() {
+            t.note = note;
         }
     }
     let Some(r) = ended else { return };
@@ -200,7 +271,7 @@ pub fn ask_about(ide: &mut Ide, question: &str) {
         );
         return;
     }
-    if !model::installed(&ide.env, chosen(ide)) {
+    if !ready(ide) {
         return;
     }
     ide.part::<Chat>().leave_out = false;
@@ -269,7 +340,11 @@ fn send(ide: &mut Ide, question: String) {
     if question.is_empty() {
         return;
     }
-    let m = chosen(ide);
+    let engine = engine(ide);
+    let key = match &engine {
+        Engine::Cloud(p, _) => cloud::key(&ide.env, *p).map(|(k, _)| k),
+        Engine::Local(_) => None,
+    };
     let attached = if ide.part::<Chat>().leave_out {
         None
     } else {
@@ -289,24 +364,24 @@ fn send(ide: &mut Ide, question: String) {
         warning: None,
         stopped: false,
         error: None,
+        note: None,
     });
     chat.turns.push(Turn {
         user: false,
         text: String::new(),
         sent: String::new(),
         about: None,
-        model: Some(m.name),
+        model: Some(engine.label()),
         warning: None,
         stopped: false,
         error: None,
+        note: None,
     });
-    let messages = conversation(&chat.turns[..chat.turns.len() - 1]);
-    let q = Question {
-        model: m.id.into(),
-        messages,
-        most: MOST,
-        quick: false,
+    let limit = match engine {
+        Engine::Local(_) => MOST_SENT,
+        Engine::Cloud(..) => MOST_SENT_CLOUD,
     };
+    let messages = conversation(&chat.turns[..chat.turns.len() - 1], limit);
     let cancel = Arc::new(AtomicBool::new(false));
     let shared = Arc::new(Mutex::new(Stream::default()));
     chat.live = Some(Live {
@@ -314,6 +389,33 @@ fn send(ide: &mut Ide, question: String) {
         shared: shared.clone(),
     });
     let (env, ctx) = (ide.env.clone(), ide.ctx.clone());
+    if let Engine::Cloud(p, m) = engine {
+        std::thread::spawn(move || {
+            let r = match key {
+                Some(key) => cloud::stream(&env, p, &key, &m, &messages, cloud::MOST, &cancel, &mut |piece| {
+                    if let Ok(mut s) = shared.lock() {
+                        s.text.push_str(&piece);
+                    }
+                    ctx.request_repaint();
+                }),
+                None => Err(format!("No key for {}: add one in the settings.", p.name())),
+            };
+            if let Ok(mut s) = shared.lock() {
+                s.ended = Some(r.map(|why| {
+                    s.note = why;
+                }));
+            }
+            ctx.request_repaint();
+        });
+        return;
+    }
+    let Engine::Local(m) = engine else { return };
+    let q = Question {
+        model: m.id.into(),
+        messages,
+        most: MOST,
+        quick: false,
+    };
     std::thread::spawn(move || {
         let r = crate::client::stream(&env, &q, &cancel, &mut |reply| {
             if let Ok(mut s) = shared.lock() {
@@ -339,11 +441,11 @@ fn send(ide: &mut Ide, question: String) {
 
 /// What the model reads: what it is, then the conversation, the oldest turns left out
 /// when it is too long.
-fn conversation(turns: &[Turn]) -> Vec<Message> {
+fn conversation(turns: &[Turn], most: usize) -> Vec<Message> {
     let mut from = 0;
     let size = |ts: &[Turn]| ts.iter().map(|t| t.sent.len()).sum::<usize>();
     // Whole questions with their answers go, never the last question.
-    while size(&turns[from..]) > MOST_SENT && turns.len() - from > 1 {
+    while size(&turns[from..]) > most && turns.len() - from > 1 {
         from += 2.min(turns.len() - from - 1);
     }
     let mut out = vec![Message::new("system", SYSTEM)];
@@ -355,10 +457,16 @@ fn conversation(turns: &[Turn]) -> Vec<Message> {
 
 fn show(ui: &mut Ui, ide: &mut Ide) {
     let p = theme::p();
-    let m = chosen(ide);
-    if !model::installed(&ide.env, m) {
-        no_model(ui, ide, m);
-        return;
+    match engine(ide) {
+        Engine::Local(m) if !model::installed(&ide.env, m) => {
+            no_model(ui, ide, m);
+            return;
+        }
+        Engine::Cloud(p, m) if m.is_empty() || cloud::key(&ide.env, p).is_none() => {
+            no_key(ui, ide, p, m.is_empty());
+            return;
+        }
+        _ => {}
     }
     let input_height = 146.0;
     let list = (ui.available_height() - input_height).max(80.0);
@@ -384,7 +492,47 @@ fn show(ui: &mut Ui, ide: &mut Ide) {
         ui.cursor().top(),
         egui::Stroke::new(1.0, p.line),
     );
-    ask_box(ui, ide, m);
+    ask_box(ui, ide);
+}
+
+/// A company was chosen, but it has no key, or no model is chosen.
+fn no_key(ui: &mut Ui, ide: &mut Ide, p: Provider, no_model: bool) {
+    let pal = theme::p();
+    ui.add_space(24.0);
+    ui.vertical_centered(|ui| {
+        ui.set_max_width(300.0);
+        let (r, _) = ui.allocate_exact_size(vec2(32.0, 32.0), egui::Sense::hover());
+        icons::color(ui.painter(), "ai-assistant", r.center(), 28.0, pal.faint);
+        ui.add_space(8.0);
+        let (title, body) = if cloud::key(&ide.env, p).is_none() {
+            (
+                format!("Add your {} key", p.name()),
+                format!(
+                    "The Assistant answers with a model of {} when it has your key. Add it in the                      settings, or set {}.",
+                    p.name(),
+                    p.variables().join(" or ")
+                ),
+            )
+        } else {
+            debug_assert!(no_model);
+            (
+                format!("Choose a model of {}", p.name()),
+                "Choose one of the models your key can use in the settings.".to_string(),
+            )
+        };
+        ui.label(RichText::new(title).font(theme::semibold(13.0)).color(pal.text));
+        ui.add_space(4.0);
+        ui.add(egui::Label::new(RichText::new(body).color(pal.dim)).wrap());
+        ui.add_space(10.0);
+        if widgets::button(ui, "Open Daedalus AI Settings", widgets::Look::Main).clicked() {
+            ide.dialogs
+                .push(Box::new(daedalus_ui::dialogs::Settings::page(model::NAME)));
+        }
+        if widgets::button(ui, "Use a Model on This Computer", widgets::Look::Plain).clicked() {
+            ide.settings.plugin.insert(ENGINE.into(), "local".into());
+            ide.save_settings();
+        }
+    });
 }
 
 fn no_model(ui: &mut Ui, ide: &mut Ide, m: &'static Model) {
@@ -427,6 +575,15 @@ fn no_model(ui: &mut Ui, ide: &mut Ide, m: &'static Model) {
             ide.settings.plugin.insert(MODEL.into(), o.id.into());
             ide.save_settings();
         }
+        // A company's model, when a key is here already.
+        if let Some(p) = cloud::PROVIDERS
+            .into_iter()
+            .find(|p| cloud::key(&ide.env, *p).is_some())
+            && widgets::button(ui, &format!("Use {} Instead", p.name()), widgets::Look::Plain).clicked()
+        {
+            ide.settings.plugin.insert(ENGINE.into(), p.id().into());
+            ide.save_settings();
+        }
     });
 }
 
@@ -446,10 +603,16 @@ fn welcome(ui: &mut Ui, ide: &mut Ide) {
         ui.add_space(4.0);
         ui.add(
             egui::Label::new(
-                RichText::new(
-                    "The selection, or the lines around the caret, go with the question. \
-                     Answers come from a small model on this computer: read them before you use them.",
-                )
+                RichText::new(match engine(ide) {
+                    Engine::Local(_) => "The selection, or the lines around the caret, go with the question. \
+                         Answers come from a small model on this computer: read them before you use them."
+                        .to_string(),
+                    Engine::Cloud(pr, m) => format!(
+                        "The selection, or the lines around the caret, go with the question to {} \
+                         ({m}), under its terms. Read the answers before you use them.",
+                        pr.name()
+                    ),
+                })
                 .color(p.dim),
             )
             .wrap(),
@@ -515,13 +678,14 @@ fn turns(ui: &mut Ui, ide: &mut Ide) {
             ui.add_space(10.0);
             continue;
         }
-        let (text, model, stopped, error) = (t.text.clone(), t.model, t.stopped, t.error.clone());
+        let (text, model, stopped, error) = (t.text.clone(), t.model.clone(), t.stopped, t.error.clone());
+        let note = t.note.clone();
         let warning = t.warning.clone();
         ui.horizontal(|ui| {
             let (r, _) = ui.allocate_exact_size(vec2(16.0, 16.0), egui::Sense::hover());
             icons::color(ui.painter(), "ai-assistant", r.center(), 14.0, p.accent);
             ui.label(
-                RichText::new(model.unwrap_or(model::NAME))
+                RichText::new(model.as_deref().unwrap_or(model::NAME))
                     .font(theme::ui(11.5))
                     .color(p.faint),
             );
@@ -536,6 +700,9 @@ fn turns(ui: &mut Ui, ide: &mut Ide) {
                 ui.add(egui::Spinner::new().size(12.0).color(p.dim));
                 let what = match &loading {
                     Some(name) => format!("Loading {name}…"),
+                    None if model.as_deref().is_some_and(|m| m.contains(" · ")) => {
+                        "Waiting for the answer…".to_string()
+                    }
                     None => "Reading the question…".to_string(),
                 };
                 ui.label(RichText::new(what).color(p.dim));
@@ -549,6 +716,9 @@ fn turns(ui: &mut Ui, ide: &mut Ide) {
         } else if stopped {
             ui.add_space(2.0);
             ui.label(RichText::new("Stopped.").font(theme::ui(11.5)).color(p.faint));
+        } else if let Some(n) = note {
+            ui.add_space(2.0);
+            ui.add(egui::Label::new(RichText::new(n).font(theme::ui(11.5)).color(p.yellow)).wrap());
         }
         ui.add_space(14.0);
     }
@@ -744,7 +914,7 @@ fn language_of(ide: &Ide, fence: &str) -> Option<&'static str> {
         .map(|l| l.id)
 }
 
-fn ask_box(ui: &mut Ui, ide: &mut Ide, m: &'static Model) {
+fn ask_box(ui: &mut Ui, ide: &mut Ide) {
     let p = theme::p();
     let busy = ide.part::<Chat>().busy();
     let attached = code_at(ide).map(|(about, _)| about);
@@ -798,14 +968,32 @@ fn ask_box(ui: &mut Ui, ide: &mut Ide, m: &'static Model) {
     ui.add_space(4.0);
     let mut go = enter && !busy;
     ui.horizontal(|ui| {
-        let models = model::installed_models(&ide.env);
-        let names: Vec<String> = models.iter().map(|m| m.name.to_string()).collect();
+        // The models here, then the chosen model of each company with a key.
+        let mut choices: Vec<Engine> = model::installed_models(&ide.env)
+            .into_iter()
+            .map(Engine::Local)
+            .collect();
+        for p in cloud::PROVIDERS {
+            let m = cloud_model(ide, p);
+            if cloud::key(&ide.env, p).is_some() && !m.is_empty() {
+                choices.push(Engine::Cloud(p, m));
+            }
+        }
+        let names: Vec<String> = choices.iter().map(Engine::label).collect();
         // The model's whole name, with room left for Send.
         let width = (ui.available_width() - 72.0).clamp(140.0, 280.0);
-        if let Some(n) = widgets::dropdown(ui, Id::unique("ai model"), m.name, &names, width)
-            && let Some(pick) = models.get(n)
+        if let Some(n) = widgets::dropdown(ui, Id::unique("ai model"), &engine(ide).label(), &names, width)
+            && let Some(pick) = choices.get(n)
         {
-            ide.settings.plugin.insert(MODEL.into(), pick.id.into());
+            match pick {
+                Engine::Local(m) => {
+                    ide.settings.plugin.insert(MODEL.into(), m.id.into());
+                    ide.settings.plugin.insert(ENGINE.into(), "local".into());
+                }
+                Engine::Cloud(p, _) => {
+                    ide.settings.plugin.insert(ENGINE.into(), p.id().into());
+                }
+            }
             ide.save_settings();
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -932,6 +1120,7 @@ mod tests {
             warning: None,
             stopped: false,
             error: None,
+            note: None,
         }
     }
 
@@ -945,7 +1134,7 @@ mod tests {
             turn(false, "b"),
             turn(true, "last"),
         ];
-        let m = conversation(&ts);
+        let m = conversation(&ts, MOST_SENT);
         assert_eq!(m[0].role, "system");
         assert_eq!(m.last().map(|m| m.content.as_str()), Some("last"));
         assert!(m.iter().map(|m| m.content.len()).sum::<usize>() <= MOST_SENT + SYSTEM.len());
@@ -953,7 +1142,7 @@ mod tests {
         assert_eq!(m[1].role, "user");
         // A short one is sent whole, the same every time.
         let short = vec![turn(true, "a"), turn(false, "b"), turn(true, "c")];
-        let roles: Vec<_> = conversation(&short).iter().map(|m| m.role.clone()).collect();
+        let roles: Vec<_> = conversation(&short, MOST_SENT).iter().map(|m| m.role.clone()).collect();
         assert_eq!(roles, ["system", "user", "assistant", "user"]);
     }
 }

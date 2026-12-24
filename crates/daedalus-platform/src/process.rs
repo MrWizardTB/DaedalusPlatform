@@ -54,6 +54,33 @@ pub fn start_detached(args: &[std::ffi::OsString], vars: &[(&str, &str)]) -> Res
     Ok(())
 }
 
+/// A program spoken to through its input and heard through its output and errors,
+/// all three for the caller (curl, given what it sends on its input, not its command
+/// line). It ends with the caller's [`kill_tree`] or by itself.
+pub fn piped(program: &Path, args: &[std::ffi::OsString]) -> Result<std::process::Child, String> {
+    let mut c = Command::new(program);
+    c.args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for v in own_variables() {
+        c.env_remove(v);
+    }
+    // Its own group, which kill_tree ends.
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        c.process_group(0);
+    }
+    c.spawn().map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            format!("{} is not installed.", program.display())
+        } else {
+            format!("{}: {e}", program.display())
+        }
+    })
+}
+
 /// A program that runs by itself, no input, its errors kept, for the caller to
 /// follow and stop (a download).
 pub fn quiet(program: &Path, args: &[std::ffi::OsString]) -> Result<std::process::Child, String> {

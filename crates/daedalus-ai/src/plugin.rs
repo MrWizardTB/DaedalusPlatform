@@ -34,7 +34,7 @@ impl Plugin for DaedalusAi {
         model::NAME
     }
     fn description(&self) -> &'static str {
-        "An assistant that answers questions about your code, writes comments and code, with models that run on this computer only."
+        "An assistant that answers questions about your code, writes comments and code, with models that run on this computer, or a model of OpenRouter, Anthropic or Google with your key."
     }
     fn logo(&self) -> Option<&'static [u8]> {
         Some(include_bytes!("../logo.svg"))
@@ -90,7 +90,8 @@ impl Plugin for DaedalusAi {
         to.settings.push(SettingsPage {
             group: "Tools",
             name: model::NAME,
-            words: "ai assistant chat model local comment code suggestion completion qwen smollm llama download",
+            words: "ai assistant chat model local comment code suggestion completion qwen smollm llama download \
+                    api key openrouter anthropic claude google gemini cloud",
             ui: settings_page,
         });
         to.ticks.push(tick);
@@ -100,6 +101,9 @@ impl Plugin for DaedalusAi {
         });
     }
 }
+
+/// A company's models (id, name), or why they did not come.
+type ModelList = Result<Vec<(String, String)>, String>;
 
 /// What Daedalus AI keeps in a window.
 #[derive(Default)]
@@ -116,6 +120,11 @@ struct Ai {
     /// Whether the model is there, and when that was looked at: another window may
     /// download or remove it.
     installed: Option<(bool, Instant)>,
+    /// The keys being typed in the settings, by company.
+    key_input: std::collections::HashMap<&'static str, String>,
+    /// The models a company's key can use, once loaded.
+    cloud_models: std::collections::HashMap<&'static str, ModelList>,
+    loading_models: Option<&'static str>,
 }
 
 struct Busy {
@@ -327,7 +336,7 @@ fn suggest_code(ide: &mut Ide, asked: bool) {
 
 /// Whether the model can answer; if not, opens its settings, which say how to get it.
 fn ready(ide: &mut Ide) -> bool {
-    if installed(ide) {
+    if installed(ide) || crate::assistant::quick_cloud(ide).is_some() {
         return true;
     }
     ide.dialogs
@@ -355,9 +364,26 @@ fn ask(
     let env = ide.env.clone();
     let mine = cancel.clone();
     let model = crate::assistant::for_quick(ide).map_or(model::MODELS[0].id, |m| m.id);
+    // Sent to the company only when the user allowed it.
+    let cloud = crate::assistant::quick_cloud(ide);
     ide.ctx.request_repaint();
     ide.jobs.run(
-        move || crate::client::ask(&env, &task, model, &cancel),
+        move || match cloud {
+            Some((p, m, key)) => {
+                let mut text = String::new();
+                // Models that think first spend some of the length on it.
+                let most = task.most().max(4000);
+                crate::cloud::stream(&env, p, &key, &m, &task.messages(), most, &cancel, &mut |t| {
+                    text.push_str(&t)
+                })
+                .and_then(|why| match why {
+                    // Cut or declined: not offered as if it were whole.
+                    Some(why) => Err(why),
+                    None => Ok(task.clean(&text)),
+                })
+            }
+            None => crate::client::ask(&env, &task, model, &cancel),
+        },
         move |ide, answer| {
             let ai = ide.part::<Ai>();
             if ai.busy.as_ref().is_some_and(|b| Arc::ptr_eq(&b.cancel, &mine)) {
@@ -438,7 +464,7 @@ fn tick(ide: &mut Ide) {
         return;
     }
     ai.typed = None;
-    if !suggest_on(ide) || !installed(ide) {
+    if !suggest_on(ide) || !(installed(ide) || crate::assistant::quick_cloud(ide).is_some()) {
         return;
     }
     let Some(ed) = ide.editor() else { return };
@@ -548,8 +574,9 @@ fn settings_page(ui: &mut Ui, ide: &mut Ide) {
     ui.add(
         egui::Label::new(
             "Daedalus AI answers questions in the AI Assistant window, writes a one-line comment for \
-             the code at the caret and offers code for a comment you write. Its models run on this \
-             computer only: nothing you write leaves it.",
+             the code at the caret and offers code for a comment you write. The models below run on \
+             this computer only: nothing you write leaves it. A model of another company, further \
+             down, answers over the internet when you choose it.",
         )
         .wrap(),
     );
@@ -567,6 +594,7 @@ fn settings_page(ui: &mut Ui, ide: &mut Ide) {
     ui.label(RichText::new("Models").font(theme::semibold(13.0)).color(p.text));
     ui.add_space(4.0);
     let chosen = crate::assistant::chosen(ide).id;
+    let local = matches!(crate::assistant::engine(ide), crate::assistant::Engine::Local(_));
     let download = ide.part::<Ai>().download.clone();
     for m in &model::MODELS {
         let here = model::installed(&env, m);
@@ -574,14 +602,18 @@ fn settings_page(ui: &mut Ui, ide: &mut Ide) {
         widgets::popup_frame().fill(p.panel).inner_margin(10).show(ui, |ui| {
             ui.set_width(ui.available_width().min(560.0));
             ui.horizontal(|ui| {
-                let mut on = chosen == m.id;
+                let on = local && chosen == m.id;
                 if ui.radio(on, "").clicked() && !on {
-                    on = true;
                     ide.settings.plugin.insert(crate::assistant::MODEL.into(), m.id.into());
+                    ide.settings
+                        .plugin
+                        .insert(crate::assistant::ENGINE.into(), "local".into());
                 }
                 ui.label(RichText::new(m.name).font(theme::semibold(13.0)).color(p.text));
                 if on {
                     ui.label(small("used by the Assistant".into()));
+                } else if chosen == m.id {
+                    ui.label(small("used for comments and code as you type".into()));
                 }
             });
             ui.label(small(format!("{} · {}. {mb} MB.", m.by, m.license)));
@@ -632,6 +664,8 @@ fn settings_page(ui: &mut Ui, ide: &mut Ide) {
         env.short(&model::root(&env))
     )));
     ui.add_space(12.0);
+    cloud_settings(ui, ide);
+    ui.add_space(12.0);
     let mut on = suggest_on(ide);
     if widgets::check(ui, &mut on, "Offer code for a comment as I type").changed() {
         ide.settings.plugin.insert(SUGGEST.into(), on.to_string());
@@ -670,4 +704,196 @@ fn choose_file(ide: &mut Ide, m: &'static model::Model) {
         );
     });
     ide.dialogs.push(Box::new(dialog));
+}
+
+/// Models of other companies: a key for each, the model, and which answers.
+fn cloud_settings(ui: &mut Ui, ide: &mut Ide) {
+    use crate::assistant::{CLOUD_QUICK, ENGINE, Engine};
+    use crate::cloud::{self, KeyFrom, PROVIDERS};
+    let p = theme::p();
+    let small = |t: String| RichText::new(t).color(p.dim).font(theme::ui(12.0));
+    ui.label(
+        RichText::new("Models of other companies")
+            .font(theme::semibold(13.0))
+            .color(p.text),
+    );
+    ui.add_space(2.0);
+    ui.add(
+        egui::Label::new(small(
+            "With your own key, the Assistant can answer with a model of OpenRouter, Anthropic or \
+             Google. The question, the code sent with it and the conversation then go to that \
+             company, under its terms, and it bills your account."
+                .into(),
+        ))
+        .wrap(),
+    );
+    ui.add_space(6.0);
+    let env = ide.env.clone();
+    let engine = crate::assistant::engine(ide);
+    for pr in PROVIDERS {
+        let key = cloud::key(&env, pr);
+        widgets::popup_frame().fill(p.panel).inner_margin(10).show(ui, |ui| {
+            ui.set_width(ui.available_width().min(560.0));
+            ui.horizontal(|ui| {
+                let on = matches!(&engine, Engine::Cloud(c, _) if *c == pr);
+                if ui.radio(on, "").clicked() && !on {
+                    ide.settings.plugin.insert(ENGINE.into(), pr.id().into());
+                }
+                ui.label(RichText::new(pr.name()).font(theme::semibold(13.0)).color(p.text));
+                if on {
+                    ui.label(small("used by the Assistant".into()));
+                }
+            });
+            // ---- key
+            match &key {
+                Some((k, KeyFrom::Settings)) => {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(format!("Key {}", cloud::masked(k))).color(p.green));
+                        if widgets::button(ui, "Remove Key", widgets::Look::Plain).clicked() {
+                            if let Err(e) = cloud::set_key(&env, pr, "") {
+                                ide.note(Tone::Error, "The key was not removed", &e);
+                            }
+                            ide.part::<Ai>().cloud_models.remove(pr.id());
+                        }
+                    });
+                }
+                Some((k, KeyFrom::Variable(v))) => {
+                    ui.label(RichText::new(format!("Key {} from {v}", cloud::masked(k))).color(p.green));
+                }
+                None => {
+                    ui.horizontal(|ui| {
+                        let input = ide.part::<Ai>().key_input.entry(pr.id()).or_default();
+                        widgets::secret(
+                            ui,
+                            egui::Id::unique(("cloud key", pr.id())),
+                            input,
+                            &format!("{} key", pr.name()),
+                            300.0,
+                        );
+                        let typed = input.trim().to_string();
+                        ui.add_enabled_ui(!typed.is_empty(), |ui| {
+                            if widgets::button(ui, "Save Key", widgets::Look::Main).clicked() {
+                                match cloud::set_key(&env, pr, &typed) {
+                                    Ok(()) => {
+                                        ide.part::<Ai>().key_input.remove(pr.id());
+                                        ide.part::<Ai>().cloud_models.remove(pr.id());
+                                    }
+                                    Err(e) => ide.note(Tone::Error, "The key was not saved", &e),
+                                }
+                            }
+                        });
+                    });
+                    ui.horizontal(|ui| {
+                        if widgets::link(ui, "Get a key").clicked() {
+                            ui.ctx().open_url(egui::OpenUrl::new_tab(pr.key_page()));
+                        }
+                        ui.label(small(format!("or set {}", pr.variables().join(" or "))));
+                    });
+                }
+            }
+            // ---- model
+            if let Some((k, _)) = &key {
+                ui.add_space(4.0);
+                let now = crate::assistant::cloud_model(ide, pr);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Model").color(p.dim));
+                    let list = ide.part::<Ai>().cloud_models.get(pr.id()).cloned();
+                    match list {
+                        Some(Ok(all)) if !all.is_empty() => {
+                            let items: Vec<(String, &str)> =
+                                all.iter().map(|(id, name)| (format!("{name}  {id}"), "")).collect();
+                            let shown = all
+                                .iter()
+                                .find(|(id, _)| *id == now)
+                                .map_or(now.clone(), |(_, n)| n.clone());
+                            let shown = if shown.is_empty() {
+                                "Choose a model".to_string()
+                            } else {
+                                shown
+                            };
+                            if let Some(n) = widgets::dropdown_find(
+                                ui,
+                                egui::Id::unique(("cloud model", pr.id())),
+                                &shown,
+                                &items,
+                                320.0,
+                            ) && let Some((id, _)) = all.get(n)
+                            {
+                                ide.settings
+                                    .plugin
+                                    .insert(crate::assistant::cloud_model_setting(pr), id.clone());
+                            }
+                        }
+                        _ => {
+                            let mut typed = now.clone();
+                            if widgets::field(
+                                ui,
+                                egui::Id::unique(("cloud model id", pr.id())),
+                                &mut typed,
+                                "Model id",
+                                260.0,
+                            )
+                            .changed()
+                            {
+                                ide.settings
+                                    .plugin
+                                    .insert(crate::assistant::cloud_model_setting(pr), typed.trim().to_string());
+                            }
+                        }
+                    }
+                    let loading = ide.part::<Ai>().loading_models == Some(pr.id());
+                    ui.add_enabled_ui(!loading, |ui| {
+                        if widgets::button(
+                            ui,
+                            if loading { "Loading…" } else { "Load Models" },
+                            widgets::Look::Plain,
+                        )
+                        .clicked()
+                        {
+                            let (env, key) = (env.clone(), k.clone());
+                            ide.part::<Ai>().loading_models = Some(pr.id());
+                            ide.jobs.run(
+                                move || cloud::models(&env, pr, &key),
+                                move |ide, r| {
+                                    let ai = ide.part::<Ai>();
+                                    ai.loading_models = None;
+                                    ai.cloud_models.insert(pr.id(), r);
+                                },
+                            );
+                        }
+                    });
+                });
+                if let Some(Err(e)) = ide.part::<Ai>().cloud_models.get(pr.id()) {
+                    ui.add(egui::Label::new(RichText::new(e.clone()).color(p.red)).wrap());
+                }
+                if pr == cloud::Provider::Anthropic && now == "claude-opus-5-6" {
+                    ui.label(small(
+                        "Claude Opus 5.6 is not offered to accounts with zero data retention; \
+                         choose Claude Opus 5.5 there."
+                            .into(),
+                    ));
+                }
+            }
+        });
+        ui.add_space(6.0);
+    }
+    ui.label(small(format!(
+        "Keys are kept in {}, readable by you only, not encrypted. They are never sent anywhere \
+         but to their company.",
+        env.short(&cloud::keys_file(&env))
+    )));
+    ui.add_space(6.0);
+    let mut quick = ide.settings.plugin.get(CLOUD_QUICK).is_some_and(|v| v == "true");
+    if widgets::check(
+        ui,
+        &mut quick,
+        "Also send code to the company for Write Comment and code offered as I type",
+    )
+    .changed()
+    {
+        ide.settings.plugin.insert(CLOUD_QUICK.into(), quick.to_string());
+    }
+    ui.label(small(
+        "Off: those stay on this computer, with a model above, even while the Assistant uses a company's model.".into(),
+    ));
 }

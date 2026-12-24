@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license-file.workspace = true
-description = "Daedalus AI: small language models that run on the computer, an assistant window, comments and code"
+description = "Daedalus AI: small language models that run on the computer, or models of OpenRouter, Anthropic and Google with the user's key; an assistant window, comments and code"
 
 [dependencies]
 daedalus-platform.workspace = true
