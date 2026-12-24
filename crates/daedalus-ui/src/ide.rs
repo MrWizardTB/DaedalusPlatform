@@ -728,6 +728,8 @@ impl Ide {
         self.memory.opened(&project.root);
         let m = self.memory.project(&project.root).clone();
         self.trusted = m.trusted;
+        // The runtime the project was made with comes first for all it runs.
+        self.env.put_first(m.programs.clone());
         self.expanded = if m.expanded.is_empty() {
             vec![project.root.clone()]
         } else {
@@ -786,6 +788,7 @@ impl Ide {
         self.tabs.clear();
         self.active = 0;
         self.project = None;
+        self.env.put_first(None);
         self.git = None;
         self.files = Arc::default();
         self.found = Found::default();

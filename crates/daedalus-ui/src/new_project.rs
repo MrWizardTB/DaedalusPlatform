@@ -58,6 +58,10 @@ pub struct NewProject {
     search: String,
     /// The first of the list as it is narrowed: Enter in the search chooses it.
     top: Option<Start>,
+    /// The versions of the runtime found on the computer (a name and the folder of
+    /// its programs), looked for once the dialog is shown; and the one chosen.
+    runtimes: Option<Vec<(String, PathBuf)>>,
+    programs: Option<PathBuf>,
     git: bool,
     first: bool,
     error: String,
@@ -136,6 +140,8 @@ impl NewProject {
             chosen: BTreeMap::new(),
             search: String::new(),
             top: None,
+            runtimes: None,
+            programs: None,
             git: true,
             first: true,
             error: String::new(),
@@ -163,6 +169,9 @@ impl NewProject {
             }
             out.insert("version".into(), m.versions.first().copied().unwrap_or("latest").into());
         }
+        // Whether the project gets a Git repository: a generator that makes one
+        // anyway is told.
+        out.insert("git".into(), self.git.to_string());
         if let Some(c) = self.chosen.get(g.id) {
             out.extend(c.iter().map(|(k, v)| (k.clone(), v.clone())));
         }
@@ -341,6 +350,9 @@ impl NewProject {
         // The user's own new project: nothing to be afraid of.
         let root = root.canonicalize().map_err(|e| e.to_string())?;
         ide.memory.project(&root).trusted = true;
+        // A runtime other than the one found first stays the project's.
+        let programs = self.chosen_programs();
+        ide.memory.project(&root).programs = programs.clone();
         self.remember_commands(ide);
         // What runs once the project is open, in this window or a new one.
         let mut open = Vec::new();
@@ -358,7 +370,22 @@ impl NewProject {
         let setup = daedalus_platform::windows::Setup {
             open,
             title,
-            script: crate::run::script(&self.commands),
+            script: {
+                let quote = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
+                let mut s = String::new();
+                // The new window puts it first too; the commands get it from the start.
+                if let Some(dir) = &programs {
+                    s.push_str(&format!("export PATH={}:\"$PATH\"\n", quote(&dir.to_string_lossy())));
+                }
+                if generator.is_some()
+                    && let Some(m) = self.generator(ide).and_then(|g| Self::more(ide, g))
+                {
+                    for (k, v) in m.vars {
+                        s.push_str(&format!("export {k}={}\n", quote(v)));
+                    }
+                }
+                s + &crate::run::script(&self.commands)
+            },
             git_when: made.filter(|_| self.git && generator.is_some()).unwrap_or("").into(),
         };
         setup.save(&ide.env.config, &root)?;
@@ -577,6 +604,42 @@ impl NewProject {
         }
     }
 
+    /// The runtime chosen, when it is not the one found first (that one is on the
+    /// PATH anyway).
+    fn chosen_programs(&self) -> Option<PathBuf> {
+        let first = self.runtimes.as_ref()?.first()?;
+        self.programs.clone().filter(|p| *p != first.1)
+    }
+
+    /// The runtime the project is made with, when there are several on the computer.
+    fn runtime(&mut self, ui: &mut Ui, ide: &Ide) {
+        let Some(r) = ide.registry.runtimes.first() else { return };
+        let found = self.runtimes.get_or_insert_with(|| (r.find)(&ide.env));
+        if found.is_empty() {
+            return;
+        }
+        let names: Vec<(String, String)> = found
+            .iter()
+            .enumerate()
+            .map(|(i, (name, dir))| (i.to_string(), format!("{name}  {}", ide.env.short(dir))))
+            .collect();
+        let all: Vec<(&str, &str)> = names.iter().map(|(i, n)| (i.as_str(), n.as_str())).collect();
+        let at = self
+            .programs
+            .as_ref()
+            .and_then(|p| found.iter().position(|f| f.1 == *p))
+            .unwrap_or(0)
+            .to_string();
+        let mut v: &str = all.iter().find(|a| a.0 == at).map_or("0", |a| a.0);
+        let was = v;
+        labeled(ui, r.name, |ui| choice(ui, &mut v, &all));
+        if v != was
+            && let Some(f) = v.parse::<usize>().ok().and_then(|i| found.get(i))
+        {
+            self.programs = Some(f.1.clone());
+        }
+    }
+
     /// The package managers: the ones not installed, or that cannot run this generator
     /// with these choices, say why.
     fn managers(&mut self, ui: &mut Ui, ide: &Ide) {
@@ -725,7 +788,7 @@ impl NewProject {
         }
         if rough {
             ui.label(
-                RichText::new("Roughly: the generator decides, and may ask questions.")
+                RichText::new("Roughly: the generator decides what it makes.")
                     .color(p.faint)
                     .font(theme::ui(12.0)),
             );
@@ -852,6 +915,9 @@ impl Dialog for NewProject {
                                 );
                                 name_label(ui, "Author");
                                 field(ui, Id::unique("project author"), &mut self.author, "Your name", w);
+                            }
+                            if matches!(self.start, Start::Generator(_)) {
+                                self.runtime(ui, ide);
                             }
                             self.managers(ui, ide);
                             ui.add_space(2.0);

@@ -212,6 +212,9 @@ pub struct ProjectMemory {
     pub windows: Option<[String; 3]>,
     /// The user agreed that tools may read and run this project's files.
     pub trusted: bool,
+    /// The folder of programs chosen for the project (New Project's runtime), which
+    /// comes first on the PATH of everything run in it.
+    pub programs: Option<PathBuf>,
 }
 
 const SETTINGS: &str = "settings.toml";

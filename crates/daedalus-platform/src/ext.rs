@@ -759,7 +759,8 @@ pub struct GeneratorOption {
 }
 
 /// The arguments of a generator for a package manager, a project name and the
-/// choices made by option id; `None` when that manager cannot run it.
+/// choices made by option id (with "version", and "git": whether New Project makes
+/// a Git repository); `None` when that manager cannot run it.
 pub type GeneratorCommand =
     fn(manager: &str, name: &str, chosen: &std::collections::BTreeMap<String, String>) -> Option<Vec<String>>;
 
@@ -779,6 +780,17 @@ pub struct GeneratorMore {
     pub command: GeneratorCommand,
     /// The files and folders it makes, roughly, for the picture of the new folder.
     pub makes: &'static [&'static str],
+    /// Variables it is run with, such as one that stops it asking a question no
+    /// flag answers.
+    pub vars: &'static [(&'static str, &'static str)],
+}
+
+/// The versions of a runtime on this computer, for New Project to choose from: each
+/// one a name to show and the folder of its programs.
+pub struct Runtimes {
+    /// What they are, for the label: "Node.js".
+    pub name: &'static str,
+    pub find: fn(&crate::env::Env) -> Vec<(String, PathBuf)>,
 }
 
 /// A program that installs packages and runs generators: npm, pnpm, yarn…
@@ -804,6 +816,8 @@ pub struct Registry {
     /// More about generators, by their id: options, versions, sections of the list.
     pub generator_more: Vec<GeneratorMore>,
     pub package_managers: Vec<PackageManager>,
+    /// The runtimes a new project can be made with.
+    pub runtimes: Vec<Runtimes>,
     /// The plugins' live templates.
     pub live_templates: Vec<LiveTemplate>,
     /// The user's own file types (Settings › File Types): a name or `*` pattern and the

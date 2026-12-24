@@ -17,6 +17,9 @@ pub struct Env {
     pub tail: Vec<PathBuf>,
     pub home: PathBuf,
     path: Vec<PathBuf>,
+    /// A folder of programs that comes before all others: the one the open project
+    /// was made with, such as a version of a runtime.
+    first: Option<PathBuf>,
 }
 
 fn dir(var: &str, home: &Path, fallback: &str) -> PathBuf {
@@ -71,6 +74,7 @@ impl Env {
             tail: Vec::new(),
             home,
             path,
+            first: None,
         }
     }
 
@@ -136,8 +140,18 @@ impl Env {
         std::env::join_paths(self.search_path()).unwrap_or_default()
     }
 
+    /// Puts a folder of programs before all others, or takes it away.
+    pub fn put_first(&mut self, dir: Option<PathBuf>) {
+        self.first = dir.filter(|d| d.is_absolute() && d.is_dir());
+    }
+
+    pub fn first(&self) -> Option<&Path> {
+        self.first.as_deref()
+    }
+
     fn search_path(&self) -> Vec<PathBuf> {
-        let mut all = self.path.clone();
+        let mut all: Vec<PathBuf> = self.first.iter().cloned().collect();
+        all.extend(self.path.iter().filter(|p| Some(*p) != self.first.as_ref()).cloned());
         for d in &self.tail {
             if !all.contains(d) {
                 all.push(d.clone());
@@ -192,4 +206,36 @@ fn is_program(p: &Path) -> bool {
     }
     #[cfg(not(unix))]
     m.is_file()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[cfg(unix)]
+    fn the_folder_put_first_wins_and_goes_away() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = std::env::temp_dir().join(format!("daedalus-first-{}", std::process::id()));
+        let (a, b) = (base.join("a"), base.join("b"));
+        for d in [&a, &b] {
+            std::fs::create_dir_all(d).unwrap();
+            let p = d.join("tool");
+            std::fs::write(&p, "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let mut env = Env::new("Test");
+        env.path = vec![a.clone(), b.clone()];
+        assert_eq!(env.find("tool"), Some(a.join("tool")));
+        env.put_first(Some(b.clone()));
+        assert_eq!(env.find("tool"), Some(b.join("tool")));
+        let path: Vec<PathBuf> = std::env::split_paths(&env.path_var()).collect();
+        assert_eq!(path, vec![b.clone(), a.clone()]);
+        env.put_first(None);
+        assert_eq!(env.find("tool"), Some(a.join("tool")));
+        // Not a folder: nothing changes.
+        env.put_first(Some(base.join("none")));
+        assert_eq!(env.first(), None);
+        std::fs::remove_dir_all(&base).ok();
+    }
 }
