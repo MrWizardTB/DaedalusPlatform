@@ -249,6 +249,15 @@ pub fn code_style(ui: &mut Ui, ide: &mut Ide) {
         ide,
         &path,
         &glob,
+        "quote_type",
+        "Quotes, when the code is formatted",
+        &[("single", "Single  ' '"), ("double", "Double  \" \"")],
+    );
+    property(
+        ui,
+        ide,
+        &path,
+        &glob,
         "insert_final_newline",
         "End files with a line break",
         &[("true", "Yes"), ("false", "No")],
